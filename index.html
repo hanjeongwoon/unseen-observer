@@ -665,9 +665,7 @@ self.onmessage = async (ev) => {
       const base = p => ({ modelAssetPath: p, delegate: 'CPU' });
       say('자세 모델 받는 중');
       pose = await M.PoseLandmarker.createFromOptions(fs, { baseOptions: base(m.libs.pose), runningMode:'IMAGE', numPoses:4,
-        minPoseDetectionConfidence:0.3, minPosePresenceConfidence:0.3, minTrackingConfidence:0.3, outputSegmentationMasks:true });
-      say('인체 부위 모델 받는 중');
-      seg = await M.ImageSegmenter.createFromOptions(fs, { baseOptions: base(m.libs.seg), runningMode:'IMAGE', outputCategoryMask:true, outputConfidenceMasks:true });
+        minPoseDetectionConfidence:0.3, minPosePresenceConfidence:0.3, minTrackingConfidence:0.3, outputSegmentationMasks:false });
       say('얼굴 모델 받는 중');
       face = await M.FaceLandmarker.createFromOptions(fs, { baseOptions: base(m.libs.face), runningMode:'IMAGE', numFaces:3, minFaceDetectionConfidence:0.4, minFacePresenceConfidence:0.4 });
       const C = M.FaceLandmarker, pick = a => a.map(c => [c.start, c.end]);
@@ -687,7 +685,7 @@ self.onmessage = async (ev) => {
         out.poses.push({ lm: lm.map(p => [p.x, p.y, p.visibility == null ? 1 : p.visibility]), mask });
       });
       if (pr.segmentationMasks) pr.segmentationMasks.forEach(x => x.close());
-      const sr = seg.segment(img);
+      const sr = seg ? seg.segment(img) : {};
       if (sr.confidenceMasks && sr.confidenceMasks[0]){ const bg = sr.confidenceMasks[0], f = bg.getAsFloat32Array(); const inv = new Float32Array(f.length); for (let j=0;j<f.length;j++) inv[j] = 1-f[j];
         out.prob = upright(inv, bg.width, bg.height, m.rot, m.UW, m.UH, 255); bufs.push(out.prob.buffer);
         if (sr.categoryMask){ out.cat = upright(sr.categoryMask.getAsUint8Array(), bg.width, bg.height, m.rot, m.UW, m.UH, 1); bufs.push(out.cat.buffer); } }
@@ -756,67 +754,39 @@ function upright(mask, mw, mh, rot){
 }
 // BlazePose landmark indices
 const LM = { nose:0, leye:2, reye:5, lear:7, rear:8, mouthL:9, mouthR:10, lsh:11, rsh:12, lel:13, rel:14, lwr:15, rwr:16, lhip:23, rhip:24, lkn:25, rkn:26, lan:27, ran:28 };
-const BONES = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28]];
+const BONES = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28],
+  [15,17],[15,19],[15,21],[17,19],[16,18],[16,20],[16,22],[18,20],[27,29],[29,31],[27,31],[28,30],[30,32],[28,32],
+  [0,1],[1,2],[2,3],[3,7],[0,4],[4,5],[5,6],[6,8],[9,10]];
 function onPeople(m){
   if (!m.out) return;
-  const now = performance.now(), o = m.out, found = [];
-  if ((o.prob && o.prob.length !== UW*UH)) return;   // size changed mid-flight
-  const segUp = o.prob || null, catUp = o.cat || null;
-  // people from the pose model (each with its own body mask)
+  const now = performance.now(), o = m.out;
+  const faces = o.faces.map(f => f.map(([x,y]) => unrot(m.rot, x, y)));
+  const usedFace = new Set();
+  // skeletons from the pose model (33 joints)
   for (const p of o.poses){
     const k = p.lm.map(([x,y,v]) => { const [ux,uy] = unrot(m.rot, x, y); return [ux, uy, v]; });
     const vis = k.filter(q => q[2] > .5 && q[0]>=0 && q[0]<=1 && q[1]>=0 && q[1]<=1);
     if (vis.length < 4) continue;
-    const prob = p.mask || null;
-    found.push({ k, prob, box: boxOf(vis) });
-  }
-  // people the body-part model sees (hair / skin / clothes) even when the pose model misses them: covered or partial bodies
-  const comps = segUp ? components(segUp, 110) : [];
-  if (segUp && catUp){
-    for (const c of comps){
-      if (c.n < UW*UH*.01) continue;
-      let skin = 0, sure = 0; for (const i of c.idx){ if (catUp[i] === 2 || catUp[i] === 3) skin++; if (segUp[i] > 200) sure++; }
-      if (skin < c.n*.04 || sure < c.n*.5 || c.n > UW*UH*.7) continue;   // needs real skin pixels and a confident body region, not a texture
-      if (found.some(f => iou(f.box, c.box) > .2)) continue;
-      found.push({ k:null, prob:null, box:c.box, comp:c });
-    }
-  }
-  // faces (478 landmarks)
-  const faces = o.faces.map(f => f.map(([x,y]) => unrot(m.rot, x, y)));
-  for (const f of found){
-    // the form: this person's pose mask joined with every body-part region that touches it (no box cut-off), smoothed over time
-    const prob = f.prob ? f.prob.slice() : new Uint8Array(UW*UH), bx = pad(f.box, .04);
-    for (const c of comps){
-      if (!(c === f.comp || (c.box[0] < bx[2] && c.box[2] > bx[0] && c.box[1] < bx[3] && c.box[3] > bx[1]))) continue;
-      if (f.prob){ let touch = 0; for (const i of c.idx) if (f.prob[i] > 128){ touch = 1; break; } if (!touch && !inside(bx, c.box)) continue; }
-      for (const i of c.idx) prob[i] = Math.max(prob[i], segUp[i]);
-    }
-    if (f.comp && !f.prob) for (const i of f.comp.idx) prob[i] = Math.max(prob[i], segUp[i]);
-    // soft fringe around regions so edges stay smooth
-    if (segUp) for (let i=0;i<prob.length;i++) if (prob[i] < 110 && segUp[i] > prob[i] && segUp[i] < 110){ const y=(i/UW)|0, x=i%UW; if (x>0&&x<UW-1&&y>0&&y<UH-1&&(prob[i-1]>=110||prob[i+1]>=110||prob[i-UW]>=110||prob[i+UW]>=110)) prob[i] = segUp[i]; }
-    const face = faces.find(fc => inside(bx, boxOf(fc))) || null;
+    const box = boxOf(vis), bx = pad(box, .05);
+    const fi = faces.findIndex((fc, i) => !usedFace.has(i) && inside(bx, boxOf(fc)));
+    const face = fi >= 0 ? faces[fi] : null; if (fi >= 0) usedFace.add(fi);
     let best = null, bi = .3;
-    for (const e of ents){ if (e.type!=='human' || e.mt===now) continue; const v = ovl(e.box, f.box); if (v > bi){ bi = v; best = e; } }
-    // temporal smoothing; the straight and the turned passes each see part of a lying body, so keep what the last pass saw for a moment
-    if (best && best.prob && best.prob.length === prob.length){ for (let i=0;i<prob.length;i++) prob[i] = Math.max(prob[i]*.7 + best.prob[i]*.3, best.prob[i]*.8); }
-    const sil = silCanvas(prob);
-    if (!sil) continue;
-    const parts = mergeParts(partsOf(f.k, face, catUp, prob), best && now - best.seen < 1500 ? best.parts : '');
+    for (const e of ents){ if (e.type!=='human' || e.mt===now) continue; const v = ovl(e.box, box); if (v > bi){ bi = v; best = e; } }
+    // smooth joints over time so the skeleton does not jitter
+    if (best && best.k) for (let i=0;i<k.length;i++){ const a = best.k[i]; if (a && a[2] > .5 && k[i][2] > .5){ k[i][0] = k[i][0]*.6 + a[0]*.4; k[i][1] = k[i][1]*.6 + a[1]*.4; } }
+    const parts = mergeParts(partsOf(k, face), best && now - best.seen < 1500 ? best.parts : '');
     const fo = face ? faceObj(face) : (best && now - (best.faceT||0) < Math.max(2000, hMs*3) ? best.face : null);
-    const upd = { box:sil.box, k:f.k, prob, sil, face:fo, faceT: face ? now : (best ? best.faceT : 0), parts, seen: now, mt: now };
+    const upd = { box, k, face:fo, faceT: face ? now : (best ? best.faceT : 0), parts, seen: now, mt: now };
     if (best) Object.assign(best, upd, {hits: best.hits+1});
-    else if (!ents.some(e => e.type==='human' && ovl(e.box, sil.box) > .5)) ents.push(Object.assign({id: entSeq++, type:'human', hits:1, born: now, val:1}, upd));
+    else if (!ents.some(e => e.type==='human' && ovl(e.box, box) > .5)) ents.push(Object.assign({id: entSeq++, type:'human', hits:1, born: now, val:1}, upd));
   }
-  // a face found with no body around it is still a human form
-  for (const fc of faces){
-    if (ents.some(e => e.type==='human' && e.mt===now && e.face && inside(pad(e.box,.02), boxOf(fc)))) continue;
-    const fb = boxOf(fc); let best = ents.find(e => e.type==='human' && ovl(pad(e.box,.05), fb) > .3);
-    const prob = new Uint8Array(UW*UH); polyFill(prob, CONN.oval.map(c => fc[c[0]]));
-    if (best && best.prob && best.prob.length === prob.length) for (let i=0;i<prob.length;i++) prob[i] = Math.max(prob[i], best.prob[i]*.9);
-    const sil = silCanvas(prob); if (!sil) continue;
-    const upd = { box:sil.box, k: best ? best.k : null, prob, sil, face:faceObj(fc), faceT:now, parts: mergeParts('얼굴', best ? best.parts : ''), seen:now, mt:now };
-    if (best) Object.assign(best, upd, {hits: best.hits+1}); else ents.push(Object.assign({id: entSeq++, type:'human', hits:1, born: now, val:1}, upd));
-  }
+  // a face found without a skeleton is still shown (its feature lines)
+  faces.forEach((fc, i) => {
+    if (usedFace.has(i)) return;
+    const fb = boxOf(fc); const best = ents.find(e => e.type==='human' && ovl(pad(e.box,.05), fb) > .3);
+    const upd = { box: best && best.k ? best.box : fb, face:faceObj(fc), faceT:now, parts: mergeParts('얼굴', best ? best.parts : ''), seen:now, mt:now };
+    if (best) Object.assign(best, upd, {hits: best.hits+1}); else ents.push(Object.assign({id: entSeq++, type:'human', k:null, hits:1, born: now, val:1}, upd));
+  });
 }
 function boxOf(pts){ let x0=1,y0=1,x1=0,y1=0; for (const q of pts){ x0=Math.min(x0,q[0]); y0=Math.min(y0,q[1]); x1=Math.max(x1,q[0]); y1=Math.max(y1,q[1]); } return [x0,y0,x1,y1]; }
 function ovl(a, b){ const ix = Math.max(0, Math.min(a[2],b[2]) - Math.max(a[0],b[0])), iy = Math.max(0, Math.min(a[3],b[3]) - Math.max(a[1],b[1]));
@@ -843,15 +813,13 @@ function polyFill(prob, pts){
   x.fillStyle = '#fff'; x.beginPath(); pts.forEach((p,i) => i ? x.lineTo(p[0]*UW, p[1]*UH) : x.moveTo(p[0]*UW, p[1]*UH)); x.fill();
   const d = x.getImageData(0,0,UW,UH).data; for (let i=0;i<prob.length;i++) prob[i] = d[i*4];
 }
-function partsOf(k, face, cat, prob){
+function partsOf(k, face){
   const p = [];
   const v = i => k && k[i] && k[i][2] > .5;
   if (face || v(0) || v(2) || v(5)) p.push('얼굴');
   if (v(11) || v(12) || v(23) || v(24)) p.push('몸통');
   if (v(13) || v(14) || v(15) || v(16)) p.push('팔');
   if (v(25) || v(26) || v(27) || v(28)) p.push('다리');
-  if (!k && cat){ let hair=0, cl=0; for (let i=0;i<prob.length;i++) if (prob[i] > 128){ if (cat[i]===1) hair++; if (cat[i]===4) cl++; }
-    if (hair > 20) p.push('머리카락'); if (cl > 50) p.push('옷'); }
   return p.length ? p.join(' · ') : '몸 일부';
 }
 // filled silhouette with soft edges and a crisp outline, drawn from the probability map
@@ -897,15 +865,29 @@ function drawFace(c, f, sx, sy, src){
   // nose: bridge and tip points the model placed
   c.beginPath(); [168, 6, 197, 195, 5, 4].forEach((i,j) => j ? c.lineTo(f.pts[i][0]*sx, f.pts[i][1]*sy) : c.moveTo(f.pts[i][0]*sx, f.pts[i][1]*sy)); c.stroke();
 }
+function drawSkeleton(c, k, sx, sy, scale){
+  c.lineCap = 'round'; c.lineJoin = 'round';
+  const seg = (A, B) => { c.beginPath(); c.moveTo(A[0]*sx, A[1]*sy); c.lineTo(B[0]*sx, B[1]*sy); c.stroke(); };
+  // soft glow under the bones, then the bones
+  c.strokeStyle = 'rgba(126,240,208,.35)'; c.lineWidth = 9*scale;
+  for (const [p,q] of BONES){ const A=k[p], B=k[q]; if (A && B && A[2]>.5 && B[2]>.5) seg(A, B); }
+  c.strokeStyle = 'rgba(240,255,248,.95)'; c.lineWidth = 3*scale;
+  for (const [p,q] of BONES){ const A=k[p], B=k[q]; if (A && B && A[2]>.5 && B[2]>.5) seg(A, B); }
+  c.fillStyle = 'rgb(126,240,208)';
+  k.forEach((A, i) => { if (A[2] <= .5) return; const r = (i <= 10 ? 3 : i >= 17 && i <= 22 || i >= 29 ? 3 : 5)*scale; c.beginPath(); c.arc(A[0]*sx, A[1]*sy, r, 0, 7); c.fill(); });
+}
+function drawFaceLines(c, f, sx, sy){
+  c.lineJoin = 'round';
+  c.strokeStyle = 'rgba(240,255,248,.9)'; c.lineWidth = 1.8; strokeConn(c, f.pts, CONN.oval, sx, sy);
+  c.strokeStyle = 'rgba(126,240,208,.95)'; c.lineWidth = 1.4;
+  for (const n of ['leye','reye','lbrow','rbrow','lips']) strokeConn(c, f.pts, CONN[n], sx, sy);
+  c.beginPath(); [168, 6, 197, 195, 5, 4].forEach((i,j) => j ? c.lineTo(f.pts[i][0]*sx, f.pts[i][1]*sy) : c.moveTo(f.pts[i][0]*sx, f.pts[i][1]*sy)); c.stroke();
+}
 function drawHuman(e, a, now){
-  if (e.hits < 2 || !e.sil) return;   // must be found in at least two model passes
-  vctx.save();
-  vctx.imageSmoothingEnabled = true; vctx.imageSmoothingQuality = 'high';
-  vctx.globalAlpha = a*.92; vctx.drawImage(e.sil, 0, 0, W, H);
-  vctx.globalAlpha = a;
-  if (e.k){ vctx.strokeStyle = 'rgba(255,255,255,.55)'; vctx.lineWidth = 2; vctx.lineCap = 'round';
-    for (const [p,q] of BONES){ const A=e.k[p], B=e.k[q]; if (!A || !B || A[2]<.5 || B[2]<.5) continue; vctx.beginPath(); vctx.moveTo(A[0]*W, A[1]*H); vctx.lineTo(B[0]*W, B[1]*H); vctx.stroke(); } }
-  if (e.face) drawFace(vctx, e.face, W, H, vid);
+  if (e.hits < 2 || (!e.k && !e.face)) return;   // must be found in at least two model passes
+  vctx.save(); vctx.globalAlpha = a;
+  if (e.k) drawSkeleton(vctx, e.k, W, H, 1);
+  if (e.face) drawFaceLines(vctx, e.face, W, H);
   vctx.restore();
   const [x0,y0,x1,y1] = e.box;
   e.rect = [x0*W, y0*H, (x1-x0)*W, (y1-y0)*H];
@@ -936,7 +918,7 @@ function enhance(img){
 }
 function takePhoto(){
   if (!stream || vid.readyState < 2) return;
-  const human = ents.filter(e=>e.type==='human' && e.hits>=2 && e.sil).sort((a,b)=>(b.face?1:0)-(a.face?1:0))[0];
+  const human = ents.filter(e=>e.type==='human' && e.hits>=2).sort((a,b)=>(b.face?1:0)-(a.face?1:0))[0];
   const PWp = 540, PHp = Math.round(540*H/W);
   const c = document.createElement('canvas'); c.width = PWp; c.height = PHp; const x = c.getContext('2d');
   x.drawImage(vid, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, PWp, PHp);
@@ -944,9 +926,9 @@ function takePhoto(){
   const clean = document.createElement('canvas'); clean.width = PWp; clean.height = PHp; clean.getContext('2d').drawImage(c, 0, 0);
   if (human){
     // the body's form over the photo, light enough to keep the real pixels visible
-    x.globalAlpha = .45; x.drawImage(human.sil, 0, 0, PWp, PHp); x.globalAlpha = 1;
+    if (human.k){ x.globalAlpha = .85; drawSkeleton(x, human.k, PWp, PHp, PWp/W); x.globalAlpha = 1; }
     if (human.face){
-      drawFace(x, human.face, PWp, PHp, clean);
+      drawFaceLines(x, human.face, PWp, PHp);
       const f = human.face, sc = PWp/W, S = f.size*sc*1.15, fx = f.cx*PWp, fy = f.cy*PHp;
       // enlarged face inset from the same enhanced photo
       const inset = Math.round(PWp*.42);
