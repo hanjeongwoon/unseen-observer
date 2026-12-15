@@ -635,60 +635,76 @@ $('colClose').onclick = () => $('colOv').classList.add('hidden');
 $('colClear').onclick = () => { log = []; saveLog(); showCollection(); };
 $('modeBtn').onclick = () => { humanOnly = !humanOnly; $('modeBtn').classList.toggle('on', humanOnly); $('modeBtn').textContent = humanOnly ? '사람 형체만' : '모든 신호'; };
 
-// ---------- human-form recognition, run in a Web Worker so the screen never freezes ----------
-// Two real detectors: BodyPix (body outline + joints) and COCO-SSD's "person" class (robust for lying / covered people).
-// Every other pass the frame is rotated 90° so a person lying in bed appears upright to the models.
-const CDN = 'https://cdn.jsdelivr.net/npm/';
-const LIBS = { tf: CDN+'@tensorflow/tfjs@4.22.0/dist/tf.min.js', wasm: CDN+'@tensorflow/tfjs-backend-wasm@4.22.0/dist/tf-backend-wasm.min.js',
-  wasmDir: CDN+'@tensorflow/tfjs-backend-wasm@4.22.0/dist/', bp: CDN+'@tensorflow-models/body-pix@2.2.1/dist/body-pix.min.umd.js',
-  coco: CDN+'@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js' };
+// ---------- human-form recognition (MediaPipe), run in a Web Worker so the screen never freezes ----------
+// Three real models: pose (body + 33 joints + its own body mask), body-part segmentation (hair / skin / clothes),
+// and face landmarks (478 points: eyes, brows, lips, face outline). Every other pass the frame is turned 90°
+// so a person lying in bed looks upright to the models.
+const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
+const MODELS = 'https://storage.googleapis.com/mediapipe-models/';
+const LIBS = { bundle: MP + '/vision_bundle.js', wasm: MP + '/wasm',
+  pose: MODELS + 'pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task',
+  seg: MODELS + 'image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite',
+  face: MODELS + 'face_landmarker/face_landmarker/float16/latest/face_landmarker.task' };
 const WORKER_SRC = `
-let bp = null, coco = null;
+let pose = null, seg = null, face = null, M = null, flip = 0;
+function upright(src, mw, mh, rot, UW, UH, f){   // f: scale (255 for float masks, 1 for bytes)
+  const out = new Uint8Array(UW*UH);
+  for (let y=0;y<UH;y++){ const ny=(y+.5)/UH; for (let x=0;x<UW;x++){ const nx=(x+.5)/UW;
+    const rx = rot ? 1-ny : nx, ry = rot ? nx : ny;
+    out[y*UW+x] = src[Math.min(mh-1,(ry*mh)|0)*mw + Math.min(mw-1,(rx*mw)|0)]*f; } }
+  return out;
+}
 const say = (stage) => self.postMessage({type:'stage', stage});
 self.onmessage = async (ev) => {
   const m = ev.data;
   if (m.type === 'init'){
     try{
-      say('라이브러리 받는 중'); importScripts(m.libs.tf);
-      let backend = '';
-      // WASM first: most reliable inside a worker on phones; then GPU; then plain CPU
-      try{ importScripts(m.libs.wasm); tf.wasm.setWasmPaths(m.libs.wasmDir); if (await tf.setBackend('wasm')) backend = 'wasm'; }catch(e){}
-      if (!backend){ try{ if (await tf.setBackend('webgl')){ tf.tidy(()=>tf.ones([2,2]).matMul(tf.ones([2,2])).dataSync()); backend = 'webgl'; } }catch(e){} }
-      if (!backend){ await tf.setBackend('cpu'); backend = 'cpu'; }
-      await tf.ready();
-      importScripts(m.libs.bp, m.libs.coco);
-      say('인체 모델 받는 중 ('+backend+')');
-      const bodyPix = self['body-pix'] || self.bodyPix;
-      bp = await bodyPix.load({architecture:'MobileNetV1', outputStride:16, multiplier: backend==='webgl' ? 0.75 : 0.5, quantBytes:2});
-      say('사람 검출 모델 받는 중');
-      coco = await cocoSsd.load({base:'lite_mobilenet_v2'});
-      self.postMessage({type:'ready', backend});
+      say('라이브러리 받는 중');
+      importScripts(m.libs.bundle); M = self.Vision;
+      const fs = await M.FilesetResolver.forVisionTasks(m.libs.wasm, false);
+      const base = p => ({ modelAssetPath: p, delegate: 'CPU' });
+      say('자세 모델 받는 중');
+      pose = await M.PoseLandmarker.createFromOptions(fs, { baseOptions: base(m.libs.pose), runningMode:'IMAGE', numPoses:4,
+        minPoseDetectionConfidence:0.3, minPosePresenceConfidence:0.3, minTrackingConfidence:0.3, outputSegmentationMasks:true });
+      say('인체 부위 모델 받는 중');
+      seg = await M.ImageSegmenter.createFromOptions(fs, { baseOptions: base(m.libs.seg), runningMode:'IMAGE', outputCategoryMask:true, outputConfidenceMasks:true });
+      say('얼굴 모델 받는 중');
+      face = await M.FaceLandmarker.createFromOptions(fs, { baseOptions: base(m.libs.face), runningMode:'IMAGE', numFaces:3, minFaceDetectionConfidence:0.4, minFacePresenceConfidence:0.4 });
+      const C = M.FaceLandmarker, pick = a => a.map(c => [c.start, c.end]);
+      self.postMessage({type:'ready', backend:'mediapipe', conn:{ oval:pick(C.FACE_LANDMARKS_FACE_OVAL), lips:pick(C.FACE_LANDMARKS_LIPS),
+        leye:pick(C.FACE_LANDMARKS_LEFT_EYE), reye:pick(C.FACE_LANDMARKS_RIGHT_EYE), lbrow:pick(C.FACE_LANDMARKS_LEFT_EYEBROW), rbrow:pick(C.FACE_LANDMARKS_RIGHT_EYEBROW) }});
     }catch(e){ self.postMessage({type:'fail', err: String(e && e.message || e)}); }
-  } else if (m.type === 'frame' && bp){
+  } else if (m.type === 'frame' && pose){
     const t0 = performance.now();
     try{
       const img = new ImageData(new Uint8ClampedArray(m.buf), m.w, m.h);
-      const seg = await bp.segmentPerson(img, {internalResolution:'medium', segmentationThreshold:0.45, maxDetections:4, scoreThreshold:0.2, nmsRadius:20});
-      const mask = new Uint8Array(seg.data);
-      const people = [{ mask, kps: [] }].concat(seg.allPoses.map(p => ({ mask:null, kps: p.keypoints.map(k => [k.part, k.position.x/m.w, k.position.y/m.h, k.score]) })));
-      let boxes = [];
-      if (coco){ const d = await coco.detect(img, 6, 0.3); boxes = d.filter(x=>x.class==='person').map(x=>[x.bbox[0]/m.w, x.bbox[1]/m.h, (x.bbox[0]+x.bbox[2])/m.w, (x.bbox[1]+x.bbox[3])/m.h, x.score]); }
-      self.postMessage({type:'result', w:m.w, h:m.h, rot:m.rot, people, boxes, ms: performance.now()-t0}, [mask.buffer]);
-    }catch(e){ self.postMessage({type:'result', w:m.w, h:m.h, rot:m.rot, people:[], boxes:[], err:String(e), ms: performance.now()-t0}); }
+      const out = { poses:[], prob:null, cat:null, faces:[] }, bufs = [];
+      const pr = pose.detect(img);
+      pr.landmarks.forEach((lm, i) => {
+        const mk = pr.segmentationMasks && pr.segmentationMasks[i];
+        let mask = null;
+        if (mk){ mask = upright(mk.getAsFloat32Array(), mk.width, mk.height, m.rot, m.UW, m.UH, 255); bufs.push(mask.buffer); }
+        out.poses.push({ lm: lm.map(p => [p.x, p.y, p.visibility == null ? 1 : p.visibility]), mask });
+      });
+      if (pr.segmentationMasks) pr.segmentationMasks.forEach(x => x.close());
+      const sr = seg.segment(img);
+      if (sr.confidenceMasks && sr.confidenceMasks[0]){ const bg = sr.confidenceMasks[0], f = bg.getAsFloat32Array(); const inv = new Float32Array(f.length); for (let j=0;j<f.length;j++) inv[j] = 1-f[j];
+        out.prob = upright(inv, bg.width, bg.height, m.rot, m.UW, m.UH, 255); bufs.push(out.prob.buffer);
+        if (sr.categoryMask){ out.cat = upright(sr.categoryMask.getAsUint8Array(), bg.width, bg.height, m.rot, m.UW, m.UH, 1); bufs.push(out.cat.buffer); } }
+      sr.close && sr.close();
+      if (m.ms < 700 || (flip++ % 2) === 0){ const fr = face.detect(img); out.faces = fr.faceLandmarks.map(f => f.map(p => [p.x, p.y])); }
+      self.postMessage({type:'result', w:m.w, h:m.h, rot:m.rot, out, ms: performance.now()-t0}, bufs);
+    }catch(e){ self.postMessage({type:'result', w:m.w, h:m.h, rot:m.rot, out:{poses:[], faces:[]}, err:String(e), ms: performance.now()-t0}); }
   }
 };`;
-let hw = null, humanState = '불러오는 중', hBusy = false, hPass = 0, hMs = 0, hBackend = '', hErr = '';
+let hw = null, humanState = '불러오는 중', hBusy = false, hPass = 0, hMs = 0, hBackend = '', hErr = '', CONN = null;
 const hcan = document.createElement('canvas'), hctx = hcan.getContext('2d', {willReadFrequently:true});
-const PARTS = { face:['nose','leftEye','rightEye','leftEar','rightEar'], body:['leftShoulder','rightShoulder','leftHip','rightHip'],
-  arm:['leftElbow','rightElbow','leftWrist','rightWrist'], leg:['leftKnee','rightKnee','leftAnkle','rightAnkle'] };
-const BONES = [['leftShoulder','rightShoulder'],['leftHip','rightHip'],['leftShoulder','leftHip'],['rightShoulder','rightHip'],
-  ['leftShoulder','leftElbow'],['leftElbow','leftWrist'],['rightShoulder','rightElbow'],['rightElbow','rightWrist'],
-  ['leftHip','leftKnee'],['leftKnee','leftAnkle'],['rightHip','rightKnee'],['rightKnee','rightAnkle'],['leftEye','rightEye'],['nose','leftEye'],['nose','rightEye'],['leftEye','leftEar'],['rightEye','rightEar']];
+let UW = 0, UH = 0;    // upright analysis size
 function setPill(){
   const el = $('aiPill'); if (!el) return;
   let dot = '#f5c84c', txt = '인체 AI · ' + humanState;
   if (humanState === '작동 중'){ dot = '#5df29a'; txt = `인체 AI · 작동 중 · ${(hMs/1000).toFixed(1)}초/회 · ${hPass}회`; }
-  if (hErr) { dot = '#ff6b5c'; }
+  if (hErr) dot = '#ff6b5c';
   el.innerHTML = `<i style="background:${dot}"></i>${txt}`;
 }
 function startHuman(){
@@ -697,9 +713,9 @@ function startHuman(){
     hw.onmessage = ev => {
       const m = ev.data;
       if (m.type === 'stage'){ humanState = m.stage; }
-      else if (m.type === 'ready'){ hBackend = m.backend; humanState = '작동 중'; sendFrame(); }
+      else if (m.type === 'ready'){ hBackend = m.backend; CONN = m.conn; humanState = '작동 중'; sendFrame(); }
       else if (m.type === 'fail'){ humanState = '불러오지 못함'; hErr = m.err; }
-      else if (m.type === 'result'){ hBusy = false; hPass++; hMs = hMs ? hMs*.7 + m.ms*.3 : m.ms; hErr = m.err || ''; onPeople(m); setTimeout(sendFrame, 100); }
+      else if (m.type === 'result'){ hBusy = false; hPass++; hMs = hMs ? hMs*.7 + m.ms*.3 : m.ms; hErr = m.err || ''; onPeople(m); setTimeout(sendFrame, 60); }
       setPill();
     };
     hw.onerror = e => { humanState = '불러오지 못함'; hErr = String(e.message||'worker error'); setPill(); };
@@ -710,115 +726,186 @@ function startHuman(){
 function sendFrame(){
   if (!hw || hBusy) return;
   if (document.hidden || vid.readyState < 2 || !W){ setTimeout(sendFrame, 300); return; }
-  const w0 = 256, h0 = Math.round(256*H/W/8)*8, rot = hPass % 2;   // every other pass: rotated 90°
-  const cw = rot ? h0 : w0, ch = rot ? w0 : h0;
+  UW = 288; UH = Math.round(288*H/W/8)*8;
+  const rot = hPass % 2, cw = rot ? UH : UW, ch = rot ? UW : UH;
   if (hcan.width !== cw || hcan.height !== ch){ hcan.width = cw; hcan.height = ch; }
   hctx.setTransform(1,0,0,1,0,0);
   if (rot){ hctx.translate(cw, 0); hctx.rotate(Math.PI/2); }
-  hctx.drawImage(vid, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, w0, h0);
+  hctx.drawImage(vid, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, UW, UH);
   hctx.setTransform(1,0,0,1,0,0);
   const d = hctx.getImageData(0,0,cw,ch), px = d.data;
-  // low light: stretch brightness so dim bodies are visible to the models (real pixels, just brighter)
+  // low light: lift brightness so dim bodies are visible to the models (real pixels, only brighter)
   let sum = 0; for (let i=0;i<px.length;i+=16) sum += px[i]*.3 + px[i+1]*.59 + px[i+2]*.11;
   const mean = sum / (px.length/16);
   if (mean < 100){ const gain = Math.min(4, 115/Math.max(8,mean)); const lut = new Uint8ClampedArray(256);
     for (let v=0; v<256; v++) lut[v] = 255*Math.pow(Math.min(1, v*gain/255), .8);
     for (let i=0;i<px.length;i+=4){ px[i]=lut[px[i]]; px[i+1]=lut[px[i+1]]; px[i+2]=lut[px[i+2]]; } }
-  hBusy = true; hw.postMessage({type:'frame', w:cw, h:ch, rot, buf:px.buffer}, [px.buffer]);
+  hBusy = true; hw.postMessage({type:'frame', w:cw, h:ch, rot, UW, UH, ms:hMs, buf:px.buffer}, [px.buffer]);
 }
-// rotated-frame coordinates back to screen coordinates
 const unrot = (rot, x, y) => rot ? [y, 1 - x] : [x, y];
-function onPeople(m){
-  const now = performance.now(), found = [];
-  const mask = m.people.length ? m.people[0].mask : null;    // pixels the model says belong to a person
-  for (const p of m.people.slice(1)){
-    const k = {}; for (const [part,x,y,sc] of p.kps) if (sc > .3) k[part] = unrot(m.rot, x, y);
-    const pts = Object.values(k); if (pts.length < 3) continue;
-    const xs = pts.map(q=>q[0]), ys = pts.map(q=>q[1]);
-    found.push({ box:[Math.min(...xs)-.08, Math.min(...ys)-.08, Math.max(...xs)+.08, Math.max(...ys)+.08], k });
+// resample a model mask (any size, maybe rotated) into an upright UW×UH probability array
+function upright(mask, mw, mh, rot){
+  const out = new Uint8Array(UW*UH);
+  for (let y=0;y<UH;y++) for (let x=0;x<UW;x++){
+    const nx = (x+.5)/UW, ny = (y+.5)/UH;
+    const rx = rot ? 1 - ny : nx, ry = rot ? nx : ny;            // inverse of unrot
+    const sx = Math.min(mw-1, (rx*mw)|0), sy = Math.min(mh-1, (ry*mh)|0);
+    out[y*UW+x] = mask[sy*mw+sx];
   }
-  for (const bx of m.boxes){
-    if (bx[4] < .45) continue;
-    const a = unrot(m.rot, bx[0], bx[1]), b = unrot(m.rot, bx[2], bx[3]);
-    const box = [Math.min(a[0],b[0]), Math.min(a[1],b[1]), Math.max(a[0],b[0]), Math.max(a[1],b[1])];
-    if ((box[2]-box[0])*(box[3]-box[1]) < .01) continue;
-    const same = found.find(f => iou(f.box, box) > .2 || inside(f.box, box));
-    if (same) same.box = [Math.min(same.box[0],box[0]), Math.min(same.box[1],box[1]), Math.max(same.box[2],box[2]), Math.max(same.box[3],box[3])];
-    else found.push({ box, k:{} });
-  }
-  for (const f of found){
-    // the form is the model's own person mask inside this person's area: no mask pixels, nothing is shown
-    const sil = maskCanvas(mask, m, f.box);
-    if (!sil) continue;
-    const has = g => PARTS[g].filter(n => f.k[n]).length;
-    const parts = [has('face')>=1&&'얼굴', has('body')>=1&&'몸통', has('arm')>=1&&'팔', has('leg')>=1&&'다리'].filter(Boolean);
-    const face = faceRegion(f.k);
-    let best = null, bi = .15;
-    for (const e of ents){ if (e.type!=='human' || e.mt===now) continue; const v = iou(e.box, f.box); if (v > bi){ bi = v; best = e; } }
-    const label = parts.length ? parts.join(' · ') : '몸 일부';
-    if (best) Object.assign(best, {box:sil.box, k:f.k, sil, face: face || (now - (best.faceT||0) < 1500 ? best.face : null), faceT: face ? now : best.faceT, parts:label, seen: now, mt: now, hits: best.hits+1});
-    else if (!ents.some(e => e.type==='human' && iou(e.box, sil.box) > .25)) ents.push({id: entSeq++, type:'human', box:sil.box, k:f.k, sil, face, faceT: face ? now : 0, parts:label, hits:1, born: now, seen: now, mt: now, val:1});
-  }
-}
-const inside = (a, b) => { const cx=(b[0]+b[2])/2, cy=(b[1]+b[3])/2; return cx>a[0]&&cx<a[2]&&cy>a[1]&&cy<a[3]; };
-// where the face is, from the model's own eye / nose / ear points (only when at least eyes or eye+nose were found)
-function faceRegion(k){
-  const le = k.leftEye, re = k.rightEye, no = k.nose;
-  if (!((le && re) || ((le || re) && no))) return null;
-  const pts = [le, re, no, k.leftEar, k.rightEar].filter(Boolean);
-  const cx = pts.reduce((s,p)=>s+p[0],0)/pts.length, cy = pts.reduce((s,p)=>s+p[1],0)/pts.length;
-  let span = 0; for (const p of pts) for (const q of pts) span = Math.max(span, Math.hypot((p[0]-q[0])*W, (p[1]-q[1])*H));
-  const ears = k.leftEar && k.rightEar; const size = Math.max(40, ears ? span*1.05 : span*2.2);   // px on screen
-  // tilt from the eye line, so a face lying sideways gets a sideways outline
-  let ang = 0; if (le && re){ ang = Math.atan2((re[1]-le[1])*H, (re[0]-le[0])*W); if (ang > Math.PI/2) ang -= Math.PI; if (ang < -Math.PI/2) ang += Math.PI; }
-  return { cx, cy, size, ang, eyes:[le, re].filter(Boolean), nose:no };
-}
-function iou(a, b){ const ix = Math.max(0, Math.min(a[2],b[2]) - Math.max(a[0],b[0])), iy = Math.max(0, Math.min(a[3],b[3]) - Math.max(a[1],b[1]));
-  const u = (a[2]-a[0])*(a[3]-a[1]) + (b[2]-b[0])*(b[3]-b[1]) - ix*iy; return u > 0 ? ix*iy/u : 0; }
-// build an upright, screen-shaped silhouette canvas from a model mask (only inside the person's box)
-function maskCanvas(mask, m, box){
-  if (!mask) return null;
-  const pad = .04, bx = [box[0]-pad, box[1]-pad, box[2]+pad, box[3]+pad];
-  const w = m.w, h = m.h, keep = new Uint8Array(w*h); let any = 0;
-  for (let y=0;y<h;y++) for (let x=0;x<w;x++){ const i=y*w+x; if (!mask[i]) continue;
-    const [sx,sy] = unrot(m.rot, (x+.5)/w, (y+.5)/h); if (sx<bx[0]||sx>bx[2]||sy<bx[1]||sy>bx[3]) continue; keep[i]=1; any++; }
-  if (any < w*h*.003) return null;
-  const id = new ImageData(w, h); let x0=1e9,y0=1e9,x1=-1,y1=-1;
-  for (let y=0;y<h;y++) for (let x=0;x<w;x++){ const i=y*w+x; if (!keep[i]) continue;
-    const edge = x===0||y===0||x===w-1||y===h-1||!keep[i-1]||!keep[i+1]||!keep[i-w]||!keep[i+w];
-    const o=i*4;
-    if (edge){ id.data[o]=235; id.data[o+1]=255; id.data[o+2]=245; id.data[o+3]=255; }
-    else { id.data[o]=90; id.data[o+1]=230; id.data[o+2]=170; id.data[o+3]=150; }
-    const [sx,sy] = unrot(m.rot, x/w, y/h); x0=Math.min(x0,sx); x1=Math.max(x1,sx); y0=Math.min(y0,sy); y1=Math.max(y1,sy); }
-  const rc = document.createElement('canvas'); rc.width = w; rc.height = h; rc.getContext('2d').putImageData(id,0,0);
-  let out = rc;
-  if (m.rot){ out = document.createElement('canvas'); out.width = h; out.height = w; const c = out.getContext('2d');
-    c.translate(0, out.height); c.rotate(-Math.PI/2); c.drawImage(rc, 0, 0); }
-  out.box = [x0, y0, x1, y1];
   return out;
 }
-const faceCan = document.createElement('canvas'); faceCan.width = faceCan.height = 160; const fctx = faceCan.getContext('2d');
+// BlazePose landmark indices
+const LM = { nose:0, leye:2, reye:5, lear:7, rear:8, mouthL:9, mouthR:10, lsh:11, rsh:12, lel:13, rel:14, lwr:15, rwr:16, lhip:23, rhip:24, lkn:25, rkn:26, lan:27, ran:28 };
+const BONES = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28]];
+function onPeople(m){
+  if (!m.out) return;
+  const now = performance.now(), o = m.out, found = [];
+  if ((o.prob && o.prob.length !== UW*UH)) return;   // size changed mid-flight
+  const segUp = o.prob || null, catUp = o.cat || null;
+  // people from the pose model (each with its own body mask)
+  for (const p of o.poses){
+    const k = p.lm.map(([x,y,v]) => { const [ux,uy] = unrot(m.rot, x, y); return [ux, uy, v]; });
+    const vis = k.filter(q => q[2] > .5 && q[0]>=0 && q[0]<=1 && q[1]>=0 && q[1]<=1);
+    if (vis.length < 4) continue;
+    const prob = p.mask || null;
+    found.push({ k, prob, box: boxOf(vis) });
+  }
+  // people the body-part model sees (hair / skin / clothes) even when the pose model misses them: covered or partial bodies
+  const comps = segUp ? components(segUp, 110) : [];
+  if (segUp && catUp){
+    for (const c of comps){
+      if (c.n < UW*UH*.01) continue;
+      let skin = 0, sure = 0; for (const i of c.idx){ if (catUp[i] === 2 || catUp[i] === 3) skin++; if (segUp[i] > 200) sure++; }
+      if (skin < c.n*.04 || sure < c.n*.5 || c.n > UW*UH*.7) continue;   // needs real skin pixels and a confident body region, not a texture
+      if (found.some(f => iou(f.box, c.box) > .2)) continue;
+      found.push({ k:null, prob:null, box:c.box, comp:c });
+    }
+  }
+  // faces (478 landmarks)
+  const faces = o.faces.map(f => f.map(([x,y]) => unrot(m.rot, x, y)));
+  for (const f of found){
+    // the form: this person's pose mask joined with every body-part region that touches it (no box cut-off), smoothed over time
+    const prob = f.prob ? f.prob.slice() : new Uint8Array(UW*UH), bx = pad(f.box, .04);
+    for (const c of comps){
+      if (!(c === f.comp || (c.box[0] < bx[2] && c.box[2] > bx[0] && c.box[1] < bx[3] && c.box[3] > bx[1]))) continue;
+      if (f.prob){ let touch = 0; for (const i of c.idx) if (f.prob[i] > 128){ touch = 1; break; } if (!touch && !inside(bx, c.box)) continue; }
+      for (const i of c.idx) prob[i] = Math.max(prob[i], segUp[i]);
+    }
+    if (f.comp && !f.prob) for (const i of f.comp.idx) prob[i] = Math.max(prob[i], segUp[i]);
+    // soft fringe around regions so edges stay smooth
+    if (segUp) for (let i=0;i<prob.length;i++) if (prob[i] < 110 && segUp[i] > prob[i] && segUp[i] < 110){ const y=(i/UW)|0, x=i%UW; if (x>0&&x<UW-1&&y>0&&y<UH-1&&(prob[i-1]>=110||prob[i+1]>=110||prob[i-UW]>=110||prob[i+UW]>=110)) prob[i] = segUp[i]; }
+    const face = faces.find(fc => inside(bx, boxOf(fc))) || null;
+    let best = null, bi = .3;
+    for (const e of ents){ if (e.type!=='human' || e.mt===now) continue; const v = ovl(e.box, f.box); if (v > bi){ bi = v; best = e; } }
+    // temporal smoothing; the straight and the turned passes each see part of a lying body, so keep what the last pass saw for a moment
+    if (best && best.prob && best.prob.length === prob.length){ for (let i=0;i<prob.length;i++) prob[i] = Math.max(prob[i]*.7 + best.prob[i]*.3, best.prob[i]*.8); }
+    const sil = silCanvas(prob);
+    if (!sil) continue;
+    const parts = mergeParts(partsOf(f.k, face, catUp, prob), best && now - best.seen < 1500 ? best.parts : '');
+    const fo = face ? faceObj(face) : (best && now - (best.faceT||0) < Math.max(2000, hMs*3) ? best.face : null);
+    const upd = { box:sil.box, k:f.k, prob, sil, face:fo, faceT: face ? now : (best ? best.faceT : 0), parts, seen: now, mt: now };
+    if (best) Object.assign(best, upd, {hits: best.hits+1});
+    else if (!ents.some(e => e.type==='human' && ovl(e.box, sil.box) > .5)) ents.push(Object.assign({id: entSeq++, type:'human', hits:1, born: now, val:1}, upd));
+  }
+  // a face found with no body around it is still a human form
+  for (const fc of faces){
+    if (ents.some(e => e.type==='human' && e.mt===now && e.face && inside(pad(e.box,.02), boxOf(fc)))) continue;
+    const fb = boxOf(fc); let best = ents.find(e => e.type==='human' && ovl(pad(e.box,.05), fb) > .3);
+    const prob = new Uint8Array(UW*UH); polyFill(prob, CONN.oval.map(c => fc[c[0]]));
+    if (best && best.prob && best.prob.length === prob.length) for (let i=0;i<prob.length;i++) prob[i] = Math.max(prob[i], best.prob[i]*.9);
+    const sil = silCanvas(prob); if (!sil) continue;
+    const upd = { box:sil.box, k: best ? best.k : null, prob, sil, face:faceObj(fc), faceT:now, parts: mergeParts('얼굴', best ? best.parts : ''), seen:now, mt:now };
+    if (best) Object.assign(best, upd, {hits: best.hits+1}); else ents.push(Object.assign({id: entSeq++, type:'human', hits:1, born: now, val:1}, upd));
+  }
+}
+function boxOf(pts){ let x0=1,y0=1,x1=0,y1=0; for (const q of pts){ x0=Math.min(x0,q[0]); y0=Math.min(y0,q[1]); x1=Math.max(x1,q[0]); y1=Math.max(y1,q[1]); } return [x0,y0,x1,y1]; }
+function ovl(a, b){ const ix = Math.max(0, Math.min(a[2],b[2]) - Math.max(a[0],b[0])), iy = Math.max(0, Math.min(a[3],b[3]) - Math.max(a[1],b[1]));
+  const m = Math.min((a[2]-a[0])*(a[3]-a[1]), (b[2]-b[0])*(b[3]-b[1])); return m > 0 ? ix*iy/m : 0; }
+function mergeParts(a, b){ const order = ['얼굴','머리카락','몸통','팔','다리','옷']; const set = new Set([...a.split(' · '), ...(b ? b.split(' · ') : [])].filter(x => x && x !== '몸 일부'));
+  return set.size ? order.filter(x => set.has(x)).join(' · ') : '몸 일부'; }
+const pad = (b, p) => [b[0]-p, b[1]-p, b[2]+p, b[3]+p];
+function iou(a, b){ const ix = Math.max(0, Math.min(a[2],b[2]) - Math.max(a[0],b[0])), iy = Math.max(0, Math.min(a[3],b[3]) - Math.max(a[1],b[1]));
+  const u = (a[2]-a[0])*(a[3]-a[1]) + (b[2]-b[0])*(b[3]-b[1]) - ix*iy; return u > 0 ? ix*iy/u : 0; }
+const inside = (a, b) => { const cx=(b[0]+b[2])/2, cy=(b[1]+b[3])/2; return cx>a[0]&&cx<a[2]&&cy>a[1]&&cy<a[3]; };
+function components(prob, thr){
+  const seen = new Uint8Array(prob.length), out = [];
+  for (let s=0; s<prob.length; s++){
+    if (seen[s] || prob[s] < thr) continue;
+    const st=[s], idx=[]; seen[s]=1; let x0=1e9,y0=1e9,x1=-1,y1=-1;
+    while (st.length){ const i=st.pop(); idx.push(i); const x=i%UW, y=(i/UW)|0; if(x<x0)x0=x; if(x>x1)x1=x; if(y<y0)y0=y; if(y>y1)y1=y;
+      for (const j of [i-1,i+1,i-UW,i+UW]){ if (j<0||j>=prob.length||seen[j]||prob[j]<thr) continue; if ((j===i-1&&x===0)||(j===i+1&&x===UW-1)) continue; seen[j]=1; st.push(j); } }
+    out.push({ idx, n: idx.length, box:[x0/UW, y0/UH, (x1+1)/UW, (y1+1)/UH] });
+  }
+  return out;
+}
+function polyFill(prob, pts){
+  const c = document.createElement('canvas'); c.width = UW; c.height = UH; const x = c.getContext('2d');
+  x.fillStyle = '#fff'; x.beginPath(); pts.forEach((p,i) => i ? x.lineTo(p[0]*UW, p[1]*UH) : x.moveTo(p[0]*UW, p[1]*UH)); x.fill();
+  const d = x.getImageData(0,0,UW,UH).data; for (let i=0;i<prob.length;i++) prob[i] = d[i*4];
+}
+function partsOf(k, face, cat, prob){
+  const p = [];
+  const v = i => k && k[i] && k[i][2] > .5;
+  if (face || v(0) || v(2) || v(5)) p.push('얼굴');
+  if (v(11) || v(12) || v(23) || v(24)) p.push('몸통');
+  if (v(13) || v(14) || v(15) || v(16)) p.push('팔');
+  if (v(25) || v(26) || v(27) || v(28)) p.push('다리');
+  if (!k && cat){ let hair=0, cl=0; for (let i=0;i<prob.length;i++) if (prob[i] > 128){ if (cat[i]===1) hair++; if (cat[i]===4) cl++; }
+    if (hair > 20) p.push('머리카락'); if (cl > 50) p.push('옷'); }
+  return p.length ? p.join(' · ') : '몸 일부';
+}
+// filled silhouette with soft edges and a crisp outline, drawn from the probability map
+function silCanvas(prob){
+  const id = new ImageData(UW, UH); let n = 0, x0=1e9,y0=1e9,x1=-1,y1=-1;
+  for (let y=0;y<UH;y++) for (let x=0;x<UW;x++){
+    const i = y*UW+x, p = prob[i]; if (p < 90) continue;
+    const a = Math.min(1, (p-90)/70);                 // soft edge between 35% and 63% certainty
+    const inn = p >= 128, edge = inn && (x===0||y===0||x===UW-1||y===UH-1||prob[i-1]<128||prob[i+1]<128||prob[i-UW]<128||prob[i+UW]<128);
+    const o = i*4;
+    if (edge){ id.data[o]=240; id.data[o+1]=255; id.data[o+2]=248; id.data[o+3]=255; }
+    else { id.data[o]=70; id.data[o+1]=225; id.data[o+2]=165; id.data[o+3]=175*a; }
+    if (inn){ n++; if(x<x0)x0=x; if(x>x1)x1=x; if(y<y0)y0=y; if(y>y1)y1=y; }
+  }
+  if (n < UW*UH*.002) return null;
+  const c = document.createElement('canvas'); c.width = UW; c.height = UH; c.getContext('2d').putImageData(id,0,0);
+  c.box = [x0/UW, y0/UH, (x1+1)/UW, (y1+1)/UH];
+  return c;
+}
+function faceObj(f){
+  const oval = CONN.oval.map(c => f[c[0]]);
+  const b = boxOf(oval), size = Math.max((b[2]-b[0])*W, (b[3]-b[1])*H);
+  const le = f[33], re = f[263];
+  let ang = Math.atan2((re[1]-le[1])*H, (re[0]-le[0])*W); if (ang > Math.PI/2) ang -= Math.PI; if (ang < -Math.PI/2) ang += Math.PI;
+  return { pts:f, oval, cx:(b[0]+b[2])/2, cy:(b[1]+b[3])/2, size, ang };
+}
+function strokeConn(c, pts, conn, sx, sy){ c.beginPath(); for (const [a,b] of conn){ c.moveTo(pts[a][0]*sx, pts[a][1]*sy); c.lineTo(pts[b][0]*sx, pts[b][1]*sy); } c.stroke(); }
+const faceCan = document.createElement('canvas'); faceCan.width = faceCan.height = 192; const fctx = faceCan.getContext('2d');
+function drawFace(c, f, sx, sy, src){
+  // real pixels of the face, brightened, clipped to the model's own face outline
+  const b = boxOf(f.oval), bx0 = b[0]*sx, by0 = b[1]*sy, bw = (b[2]-b[0])*sx, bh = (b[3]-b[1])*sy;
+  c.save(); c.beginPath(); f.oval.forEach((p,i) => i ? c.lineTo(p[0]*sx, p[1]*sy) : c.moveTo(p[0]*sx, p[1]*sy)); c.closePath(); c.clip();
+  if (src === vid){
+    fctx.filter = 'brightness(1.35) contrast(1.35) saturate(1.1)'; fctx.clearRect(0,0,192,192);
+    fctx.drawImage(vid, crop.sx + b[0]*crop.sw, crop.sy + b[1]*crop.sh, (b[2]-b[0])*crop.sw, (b[3]-b[1])*crop.sh, 0, 0, 192, 192); fctx.filter = 'none';
+    c.drawImage(faceCan, bx0, by0, bw, bh);
+  } else c.drawImage(src, bx0, by0, bw, bh, bx0, by0, bw, bh);
+  c.restore();
+  c.lineJoin = 'round';
+  c.strokeStyle = 'rgba(240,255,248,.95)'; c.lineWidth = 2; strokeConn(c, f.pts, CONN.oval, sx, sy);
+  c.strokeStyle = 'rgba(126,240,208,.95)'; c.lineWidth = 1.4;
+  for (const k of ['leye','reye','lbrow','rbrow','lips']) strokeConn(c, f.pts, CONN[k], sx, sy);
+  // nose: bridge and tip points the model placed
+  c.beginPath(); [168, 6, 197, 195, 5, 4].forEach((i,j) => j ? c.lineTo(f.pts[i][0]*sx, f.pts[i][1]*sy) : c.moveTo(f.pts[i][0]*sx, f.pts[i][1]*sy)); c.stroke();
+}
 function drawHuman(e, a, now){
   if (e.hits < 2 || !e.sil) return;   // must be found in at least two model passes
   vctx.save();
-  // the body's form: the model's mask, filled with colour, outline in white
-  vctx.imageSmoothingEnabled = true;
-  vctx.globalAlpha = a*.9; vctx.drawImage(e.sil, 0, 0, W, H);
+  vctx.imageSmoothingEnabled = true; vctx.imageSmoothingQuality = 'high';
+  vctx.globalAlpha = a*.92; vctx.drawImage(e.sil, 0, 0, W, H);
   vctx.globalAlpha = a;
-  // face: the camera's real pixels for that region, brightened and sharpened, so its own eyes, nose and mouth show
-  if (e.face){
-    const f = e.face, S = f.size, cx = f.cx*W - Math.sin(f.ang)*S*.12, cy = f.cy*H + Math.cos(f.ang)*S*.12, Q = S*1.3;
-    const sx = crop.sx + (cx - Q/2)/W*crop.sw, sy = crop.sy + (cy - Q/2)/H*crop.sh, sw = Q/W*crop.sw, sh = Q/H*crop.sh;
-    fctx.filter = 'brightness(1.35) contrast(1.35) saturate(1.1)';
-    fctx.clearRect(0,0,160,160); fctx.drawImage(vid, sx, sy, sw, sh, 0, 0, 160, 160); fctx.filter = 'none';
-    vctx.save(); vctx.beginPath(); vctx.ellipse(cx, cy, S*.5, S*.62, f.ang, 0, 7); vctx.clip();
-    vctx.drawImage(faceCan, cx - Q/2, cy - Q/2, Q, Q); vctx.restore();
-    vctx.strokeStyle = 'rgba(235,255,245,.95)'; vctx.lineWidth = 2; vctx.beginPath(); vctx.ellipse(cx, cy, S*.5, S*.62, f.ang, 0, 7); vctx.stroke();
-    // the points the model actually located
-    vctx.strokeStyle = 'rgba(126,240,208,.95)'; vctx.lineWidth = 1.5;
-    for (const p of f.eyes){ vctx.beginPath(); vctx.ellipse(p[0]*W, p[1]*H, S*.09, S*.055, f.ang, 0, 7); vctx.stroke(); }
-    if (f.nose){ vctx.beginPath(); vctx.arc(f.nose[0]*W, f.nose[1]*H, S*.035, 0, 7); vctx.stroke(); }
-  }
+  if (e.k){ vctx.strokeStyle = 'rgba(255,255,255,.55)'; vctx.lineWidth = 2; vctx.lineCap = 'round';
+    for (const [p,q] of BONES){ const A=e.k[p], B=e.k[q]; if (!A || !B || A[2]<.5 || B[2]<.5) continue; vctx.beginPath(); vctx.moveTo(A[0]*W, A[1]*H); vctx.lineTo(B[0]*W, B[1]*H); vctx.stroke(); } }
+  if (e.face) drawFace(vctx, e.face, W, H, vid);
   vctx.restore();
   const [x0,y0,x1,y1] = e.box;
   e.rect = [x0*W, y0*H, (x1-x0)*W, (y1-y0)*H];
@@ -859,7 +946,8 @@ function takePhoto(){
     // the body's form over the photo, light enough to keep the real pixels visible
     x.globalAlpha = .45; x.drawImage(human.sil, 0, 0, PWp, PHp); x.globalAlpha = 1;
     if (human.face){
-      const f = human.face, sc = PWp/W, S = f.size*sc, fx = f.cx*PWp - Math.sin(f.ang)*S*.12, fy = f.cy*PHp + Math.cos(f.ang)*S*.12;
+      drawFace(x, human.face, PWp, PHp, clean);
+      const f = human.face, sc = PWp/W, S = f.size*sc*1.15, fx = f.cx*PWp, fy = f.cy*PHp;
       // enlarged face inset from the same enhanced photo
       const inset = Math.round(PWp*.42);
       x.save(); x.fillStyle='#04070c'; x.fillRect(8, 8, inset+8, inset*1.2+8);
@@ -867,7 +955,6 @@ function takePhoto(){
       x.beginPath(); x.rect(12,12,inset,inset*1.2); x.clip(); x.translate(12+inset/2, 12+inset*.6); x.rotate(-f.ang);
       const z = inset/S*.95; x.drawImage(clean, fx - S*.65, fy - S*.65, S*1.3, S*1.3, -S*.65*z, -S*.65*z, S*1.3*z, S*1.3*z); x.restore();
       x.strokeStyle='rgba(126,240,208,.95)'; x.lineWidth=2; x.strokeRect(12, 12, inset, inset*1.2);
-      x.beginPath(); x.ellipse(fx, fy, S*.5, S*.62, f.ang, 0, 7); x.stroke();
     }
   }
   const url = c.toDataURL('image/jpeg', .85);
