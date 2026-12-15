@@ -49,6 +49,9 @@
   .item{background:rgba(255,255,255,.05);border-radius:12px;padding:8px;font-size:12px;color:#cfdbea;line-height:1.4}
   .item img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;display:block;margin-bottom:6px;background:#000}
   .item b{font-size:13px}
+  .pill{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(78px + env(safe-area-inset-bottom));background:var(--panel);
+    border-radius:999px;padding:5px 12px;font-size:12px;color:#cfdbea;white-space:nowrap;pointer-events:none;z-index:3}
+  .pill i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:0}
   .hidden{display:none!important}
   .flash{position:fixed;inset:0;background:#dffff6;opacity:0;pointer-events:none;transition:opacity .35s;z-index:4}
 </style>
@@ -77,6 +80,7 @@
 </div>
 
 <div class="toast" id="toast"></div>
+<div class="pill" id="aiPill"></div>
 
 <div class="overlay" id="intro">
   <div class="card">
@@ -496,8 +500,9 @@ function draw(now){
   // entities
   for (let i=ents.length-1;i>=0;i--){
     const e = ents[i]; const age = now - e.seen;
-    if (age > 1600){ ents.splice(i,1); continue; }
-    const fadeIn = Math.min(1,(now-e.born)/500), fade = Math.min(fadeIn, 1 - Math.max(0,age-300)/1300);
+    if (age > (e.type==='human' ? Math.max(2500, hMs*2.5) : 1600)){ ents.splice(i,1); continue; }
+    const life = e.type==='human' ? Math.max(2500, hMs*2.5) : 1600;
+    const fadeIn = Math.min(1,(now-e.born)/500), fade = Math.min(fadeIn, 1 - Math.max(0,age-(life-1300))/1300);
     e.rect = null;
     if (e.type === 'human') drawHuman(e, fade, now);
     else if (!humanOnly) drawEntity(e, fade, now);
@@ -567,7 +572,7 @@ function drawEntity(e, a, now){
 function meters(sl){
   const set=(id,v)=>$(id).style.width = Math.max(0,Math.min(100,v*100))+'%';
   set('mMotion', lastMeters.motion); set('mLight', lastMeters.light); set('mColor', lastMeters.color); set('mAudio', sl.audio); set('mVib', sl.vib); set('mMag', sl.mag);
-  const live = ents.filter(e=>performance.now()-e.seen<(e.type==='human'?1200:400));
+  const live = ents.filter(e=>performance.now()-e.seen<(e.type==='human'?Math.max(2500,hMs*2.5):400));
   let html;
   if (false) {}
   const shown = live.filter(e => e.type==='human' ? e.hits>=2 : !humanOnly);
@@ -578,7 +583,7 @@ function meters(sl){
   if (!analyser) off.push('마이크');
   if (!motionOK) off.push('진동 센서');
   if (magMode === 'none') off.push('자기 센서');
-  html += `<br><span style="color:var(--dim);font-size:12px">인체 인식 AI: ${humanState}</span>`;
+
   if (off.length) html += `<br><span style="color:var(--dim);font-size:12px">이 기기에서 꺼짐: ${off.join(', ')}</span>`;
   $('status').innerHTML = html;
 }
@@ -618,96 +623,156 @@ $('colClose').onclick = () => $('colOv').classList.add('hidden');
 $('colClear').onclick = () => { log = []; saveLog(); showCollection(); };
 $('modeBtn').onclick = () => { humanOnly = !humanOnly; $('modeBtn').classList.toggle('on', humanOnly); $('modeBtn').textContent = humanOnly ? '사람 형체만' : '모든 신호'; };
 
-// ---------- human-form recognition (BodyPix), run in a Web Worker so the screen never freezes ----------
-const TFJS = 'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js';
-const BODYPIX = 'https://cdn.jsdelivr.net/npm/@tensorflow-models/body-pix@2.2.1/dist/body-pix.min.umd.js';
+// ---------- human-form recognition, run in a Web Worker so the screen never freezes ----------
+// Two real detectors: BodyPix (body outline + joints) and COCO-SSD's "person" class (robust for lying / covered people).
+// Every other pass the frame is rotated 90° so a person lying in bed appears upright to the models.
+const CDN = 'https://cdn.jsdelivr.net/npm/';
+const LIBS = { tf: CDN+'@tensorflow/tfjs@4.22.0/dist/tf.min.js', wasm: CDN+'@tensorflow/tfjs-backend-wasm@4.22.0/dist/tf-backend-wasm.min.js',
+  wasmDir: CDN+'@tensorflow/tfjs-backend-wasm@4.22.0/dist/', bp: CDN+'@tensorflow-models/body-pix@2.2.1/dist/body-pix.min.umd.js',
+  coco: CDN+'@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js' };
 const WORKER_SRC = `
-let model = null;
+let bp = null, coco = null;
+const say = (stage) => self.postMessage({type:'stage', stage});
 self.onmessage = async (ev) => {
   const m = ev.data;
   if (m.type === 'init'){
     try{
-      importScripts(m.tf, m.bp);
-      let ok = false; try{ ok = await tf.setBackend('webgl'); }catch(e){}
-      if (!ok) await tf.setBackend('cpu');
+      say('라이브러리 받는 중'); importScripts(m.libs.tf);
+      let backend = '';
+      // WASM first: most reliable inside a worker on phones; then GPU; then plain CPU
+      try{ importScripts(m.libs.wasm); tf.wasm.setWasmPaths(m.libs.wasmDir); if (await tf.setBackend('wasm')) backend = 'wasm'; }catch(e){}
+      if (!backend){ try{ if (await tf.setBackend('webgl')){ tf.tidy(()=>tf.ones([2,2]).matMul(tf.ones([2,2])).dataSync()); backend = 'webgl'; } }catch(e){} }
+      if (!backend){ await tf.setBackend('cpu'); backend = 'cpu'; }
       await tf.ready();
+      importScripts(m.libs.bp, m.libs.coco);
+      say('인체 모델 받는 중 ('+backend+')');
       const bodyPix = self['body-pix'] || self.bodyPix;
-      model = await bodyPix.load({architecture:'MobileNetV1', outputStride:16, multiplier:0.5, quantBytes:2});
-      self.postMessage({type:'ready', backend: tf.getBackend()});
-    }catch(e){ self.postMessage({type:'fail', err: String(e)}); }
-  } else if (m.type === 'frame' && model){
+      bp = await bodyPix.load({architecture:'MobileNetV1', outputStride:16, multiplier: backend==='webgl' ? 0.75 : 0.5, quantBytes:2});
+      say('사람 검출 모델 받는 중');
+      coco = await cocoSsd.load({base:'lite_mobilenet_v2'});
+      self.postMessage({type:'ready', backend});
+    }catch(e){ self.postMessage({type:'fail', err: String(e && e.message || e)}); }
+  } else if (m.type === 'frame' && bp){
+    const t0 = performance.now();
     try{
       const img = new ImageData(new Uint8ClampedArray(m.buf), m.w, m.h);
-      const ps = await model.segmentMultiPerson(img, {internalResolution:'medium', segmentationThreshold:0.6, maxDetections:4, scoreThreshold:0.3, nmsRadius:20, minKeypointScore:0.3, refineSteps:5});
+      const ps = await bp.segmentMultiPerson(img, {internalResolution:'medium', segmentationThreshold:0.5, maxDetections:4, scoreThreshold:0.2, nmsRadius:20, minKeypointScore:0.2, refineSteps:5});
       const people = ps.map(p => ({ mask: new Uint8Array(p.data), kps: p.pose.keypoints.map(k => [k.part, k.position.x/m.w, k.position.y/m.h, k.score]) }));
-      self.postMessage({type:'result', w:m.w, h:m.h, people}, people.map(p => p.mask.buffer));
-    }catch(e){ self.postMessage({type:'result', w:m.w, h:m.h, people:[], err:String(e)}); }
+      let boxes = [];
+      if (coco){ const d = await coco.detect(img, 6, 0.3); boxes = d.filter(x=>x.class==='person').map(x=>[x.bbox[0]/m.w, x.bbox[1]/m.h, (x.bbox[0]+x.bbox[2])/m.w, (x.bbox[1]+x.bbox[3])/m.h, x.score]); }
+      self.postMessage({type:'result', w:m.w, h:m.h, rot:m.rot, people, boxes, ms: performance.now()-t0}, people.map(p => p.mask.buffer));
+    }catch(e){ self.postMessage({type:'result', w:m.w, h:m.h, rot:m.rot, people:[], boxes:[], err:String(e), ms: performance.now()-t0}); }
   }
 };`;
-let hw = null, humanState = '불러오는 중', hBusy = false;
+let hw = null, humanState = '불러오는 중', hBusy = false, hPass = 0, hMs = 0, hBackend = '', hErr = '';
 const hcan = document.createElement('canvas'), hctx = hcan.getContext('2d', {willReadFrequently:true});
 const PARTS = { face:['nose','leftEye','rightEye','leftEar','rightEar'], body:['leftShoulder','rightShoulder','leftHip','rightHip'],
   arm:['leftElbow','rightElbow','leftWrist','rightWrist'], leg:['leftKnee','rightKnee','leftAnkle','rightAnkle'] };
 const BONES = [['leftShoulder','rightShoulder'],['leftHip','rightHip'],['leftShoulder','leftHip'],['rightShoulder','rightHip'],
   ['leftShoulder','leftElbow'],['leftElbow','leftWrist'],['rightShoulder','rightElbow'],['rightElbow','rightWrist'],
   ['leftHip','leftKnee'],['leftKnee','leftAnkle'],['rightHip','rightKnee'],['rightKnee','rightAnkle'],['leftEye','rightEye'],['nose','leftEye'],['nose','rightEye'],['leftEye','leftEar'],['rightEye','rightEar']];
+function setPill(){
+  const el = $('aiPill'); if (!el) return;
+  let dot = '#f5c84c', txt = '인체 AI · ' + humanState;
+  if (humanState === '작동 중'){ dot = '#5df29a'; txt = `인체 AI · 작동 중 · ${(hMs/1000).toFixed(1)}초/회 · ${hPass}회`; }
+  if (hErr) { dot = '#ff6b5c'; }
+  el.innerHTML = `<i style="background:${dot}"></i>${txt}`;
+}
 function startHuman(){
   try{
     hw = new Worker(URL.createObjectURL(new Blob([WORKER_SRC], {type:'text/javascript'})));
     hw.onmessage = ev => {
       const m = ev.data;
-      if (m.type === 'ready'){ humanState = '준비됨'; sendFrame(); }
-      else if (m.type === 'fail'){ humanState = '불러오지 못함 (인터넷 연결 확인)'; }
-      else if (m.type === 'result'){ hBusy = false; onPeople(m); setTimeout(sendFrame, 120); }
+      if (m.type === 'stage'){ humanState = m.stage; }
+      else if (m.type === 'ready'){ hBackend = m.backend; humanState = '작동 중'; sendFrame(); }
+      else if (m.type === 'fail'){ humanState = '불러오지 못함'; hErr = m.err; }
+      else if (m.type === 'result'){ hBusy = false; hPass++; hMs = hMs ? hMs*.7 + m.ms*.3 : m.ms; hErr = m.err || ''; onPeople(m); setTimeout(sendFrame, 100); }
+      setPill();
     };
-    hw.onerror = () => { humanState = '불러오지 못함'; };
-    hw.postMessage({type:'init', tf:TFJS, bp:BODYPIX});
-  }catch(e){ humanState = '이 기기에서 지원 안 됨'; }
+    hw.onerror = e => { humanState = '불러오지 못함'; hErr = String(e.message||'worker error'); setPill(); };
+    hw.postMessage({type:'init', libs: LIBS});
+  }catch(e){ humanState = '이 기기에서 지원 안 됨'; hErr = String(e); }
+  setPill();
 }
 function sendFrame(){
   if (!hw || hBusy) return;
   if (document.hidden || vid.readyState < 2 || !W){ setTimeout(sendFrame, 300); return; }
-  const w = 224, h = Math.round(224*H/W/8)*8;
-  if (hcan.width !== w || hcan.height !== h){ hcan.width = w; hcan.height = h; }
-  hctx.drawImage(vid, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, w, h);
-  const d = hctx.getImageData(0,0,w,h);
-  hBusy = true; hw.postMessage({type:'frame', w, h, buf:d.data.buffer}, [d.data.buffer]);
+  const w0 = 256, h0 = Math.round(256*H/W/8)*8, rot = hPass % 2;   // every other pass: rotated 90°
+  const cw = rot ? h0 : w0, ch = rot ? w0 : h0;
+  if (hcan.width !== cw || hcan.height !== ch){ hcan.width = cw; hcan.height = ch; }
+  hctx.setTransform(1,0,0,1,0,0);
+  if (rot){ hctx.translate(cw, 0); hctx.rotate(Math.PI/2); }
+  hctx.drawImage(vid, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, w0, h0);
+  hctx.setTransform(1,0,0,1,0,0);
+  const d = hctx.getImageData(0,0,cw,ch), px = d.data;
+  // low light: stretch brightness so dim bodies are visible to the models (real pixels, just brighter)
+  let sum = 0; for (let i=0;i<px.length;i+=16) sum += px[i]*.3 + px[i+1]*.59 + px[i+2]*.11;
+  const mean = sum / (px.length/16);
+  if (mean < 100){ const gain = Math.min(4, 115/Math.max(8,mean)); const lut = new Uint8ClampedArray(256);
+    for (let v=0; v<256; v++) lut[v] = 255*Math.pow(Math.min(1, v*gain/255), .8);
+    for (let i=0;i<px.length;i+=4){ px[i]=lut[px[i]]; px[i+1]=lut[px[i+1]]; px[i+2]=lut[px[i+2]]; } }
+  hBusy = true; hw.postMessage({type:'frame', w:cw, h:ch, rot, buf:px.buffer}, [px.buffer]);
 }
+// rotated-frame coordinates back to screen coordinates
+const unrot = (rot, x, y) => rot ? [y, 1 - x] : [x, y];
 function onPeople(m){
-  const now = performance.now();
+  const now = performance.now(), found = [];
   for (const p of m.people){
-    const k = {}; for (const [part,x,y,sc] of p.kps) if (sc > .35) k[part] = [x,y];
-    const has = g => PARTS[g].filter(n => k[n]).length;
-    const face = has('face') >= 2, body = has('body') >= 2, arm = has('arm') >= 1, leg = has('leg') >= 1;
+    const k = {}; for (const [part,x,y,sc] of p.kps) if (sc > .3) k[part] = unrot(m.rot, x, y);
     let cnt = 0, x0=1e9, y0=1e9, x1=-1, y1=-1;
     for (let y=0;y<m.h;y++) for (let x=0;x<m.w;x++) if (p.mask[y*m.w+x]){ cnt++; if(x<x0)x0=x; if(x>x1)x1=x; if(y<y0)y0=y; if(y>y1)y1=y; }
-    // a human form only when the model sees a face or torso plus limbs, and a real body area
-    if (cnt < m.w*m.h*.003 || !(face || body) || Object.keys(k).length < 4) continue;
-    const parts = [face&&'얼굴', body&&'몸통', arm&&'팔', leg&&'다리'].filter(Boolean).join(' · ');
-    // silhouette canvas from the model's own mask
-    const sil = document.createElement('canvas'); sil.width = m.w; sil.height = m.h;
-    const id = new ImageData(m.w, m.h);
-    for (let i=0;i<p.mask.length;i++) if (p.mask[i]){ const o=i*4; id.data[o]=150; id.data[o+1]=255; id.data[o+2]=200; id.data[o+3]=200; }
-    sil.getContext('2d').putImageData(id,0,0);
-    const box = [x0/m.w, y0/m.h, (x1+1)/m.w, (y1+1)/m.h];
-    let best = null, bi = 0;
-    for (const e of ents){ if (e.type!=='human' || e.mt===now) continue;
-      const ix = Math.max(0, Math.min(e.box[2],box[2]) - Math.max(e.box[0],box[0])), iy = Math.max(0, Math.min(e.box[3],box[3]) - Math.max(e.box[1],box[1]));
-      const u = (e.box[2]-e.box[0])*(e.box[3]-e.box[1]) + (box[2]-box[0])*(box[3]-box[1]) - ix*iy; const iou = ix*iy/u;
-      if (iou > bi && iou > .2){ bi = iou; best = e; } }
-    if (best) Object.assign(best, {box, k, sil, parts, seen: now, mt: now, hits: best.hits+1});
-    else ents.push({id: entSeq++, type:'human', box, k, sil, parts, hits:1, born: now, seen: now, mt: now, val:1});
+    if (cnt < m.w*m.h*.004 || Object.keys(k).length < 3) continue;
+    const a = unrot(m.rot, x0/m.w, y0/m.h), b = unrot(m.rot, (x1+1)/m.w, (y1+1)/m.h);
+    found.push({ box:[Math.min(a[0],b[0]), Math.min(a[1],b[1]), Math.max(a[0],b[0]), Math.max(a[1],b[1])], k, mask:p.mask });
+  }
+  for (const bx of m.boxes){
+    if (bx[4] < .45) continue;
+    const a = unrot(m.rot, bx[0], bx[1]), b = unrot(m.rot, bx[2], bx[3]);
+    const box = [Math.min(a[0],b[0]), Math.min(a[1],b[1]), Math.max(a[0],b[0]), Math.max(a[1],b[1])];
+    if ((box[2]-box[0])*(box[3]-box[1]) < .01) continue;
+    const same = found.find(f => iou(f.box, box) > .3);
+    if (same) same.box = [Math.min(same.box[0],box[0]), Math.min(same.box[1],box[1]), Math.max(same.box[2],box[2]), Math.max(same.box[3],box[3])];
+    else found.push({ box, k:{}, mask:null });
+  }
+  // union of all body masks in this pass, used as the outline for detections that came from the person detector
+  let union = null; if (m.people.length){ union = new Uint8Array(m.w*m.h); for (const p of m.people) for (let i=0;i<union.length;i++) if (p.mask[i]) union[i]=1; }
+  for (const f of found){
+    const has = g => PARTS[g].filter(n => f.k[n]).length;
+    const parts = [has('face')>=1&&'얼굴', has('body')>=1&&'몸통', has('arm')>=1&&'팔', has('leg')>=1&&'다리'].filter(Boolean);
+    const sil = maskCanvas(f.mask || union, m, f.box);
+    let best = null, bi = .15;
+    for (const e of ents){ if (e.type!=='human' || e.mt===now) continue; const v = iou(e.box, f.box); if (v > bi){ bi = v; best = e; } }
+    const label = parts.length ? parts.join(' · ') : '몸 일부';
+    if (best) Object.assign(best, {box:f.box, k:f.k, sil: sil || best.sil, parts:label, seen: now, mt: now, hits: best.hits+1});
+    else ents.push({id: entSeq++, type:'human', box:f.box, k:f.k, sil, parts:label, hits:1, born: now, seen: now, mt: now, val:1});
   }
 }
+function iou(a, b){ const ix = Math.max(0, Math.min(a[2],b[2]) - Math.max(a[0],b[0])), iy = Math.max(0, Math.min(a[3],b[3]) - Math.max(a[1],b[1]));
+  const u = (a[2]-a[0])*(a[3]-a[1]) + (b[2]-b[0])*(b[3]-b[1]) - ix*iy; return u > 0 ? ix*iy/u : 0; }
+// build an upright, screen-shaped silhouette canvas from a model mask (only inside the person's box)
+function maskCanvas(mask, m, box){
+  if (!mask) return null;
+  const rc = document.createElement('canvas'); rc.width = m.w; rc.height = m.h;
+  const id = new ImageData(m.w, m.h); let any = 0;
+  for (let y=0;y<m.h;y++) for (let x=0;x<m.w;x++){ const i=y*m.w+x; if (!mask[i]) continue;
+    const [sx,sy] = unrot(m.rot, x/m.w, y/m.h); if (sx<box[0]||sx>box[2]||sy<box[1]||sy>box[3]) continue;
+    const o=i*4; id.data[o]=150; id.data[o+1]=255; id.data[o+2]=200; id.data[o+3]=200; any++; }
+  if (!any) return null;
+  rc.getContext('2d').putImageData(id,0,0);
+  if (!m.rot) return rc;
+  const oc = document.createElement('canvas'); oc.width = m.h; oc.height = m.w; const c = oc.getContext('2d');
+  c.translate(0, oc.height); c.rotate(-Math.PI/2); c.drawImage(rc, 0, 0); return oc;
+}
 function drawHuman(e, a, now){
-  if (e.hits < 2) return;   // must be seen in two model passes in a row
+  if (e.hits < 2) return;   // must be found in at least two model passes
   const [r,g,b] = TYPES.human.col;
   const rx = e.box[0]*W, ry = e.box[1]*H, rw = (e.box[2]-e.box[0])*W, rh = (e.box[3]-e.box[1])*H;
   vctx.save();
   // silhouette from the segmentation mask, with a soft halo
   vctx.globalCompositeOperation = 'lighter';
-  vctx.globalAlpha = a*.25; vctx.drawImage(e.sil, -4, -4, W+8, H+8);
-  vctx.globalAlpha = a*(.5 + .1*Math.sin(now/400)); vctx.drawImage(e.sil, 0, 0, W, H);
+  if (e.sil){ vctx.globalAlpha = a*.25; vctx.drawImage(e.sil, -4, -4, W+8, H+8);
+    vctx.globalAlpha = a*(.5 + .1*Math.sin(now/400)); vctx.drawImage(e.sil, 0, 0, W, H); }
+  else { vctx.fillStyle = 'rgba(150,255,200,.12)'; vctx.fillRect(rx, ry, rw, rh); }
   vctx.globalCompositeOperation = 'source-over'; vctx.globalAlpha = a;
   // skeleton
   vctx.strokeStyle = 'rgba(255,255,255,.9)'; vctx.lineWidth = 2.5; vctx.lineCap = 'round';
@@ -771,7 +836,7 @@ $('startBtn').onclick = async () => {
   loop();
 };
 requestAnimationFrame(draw);
-window.__obs = { ents, state:()=>({human:humanState, ents:ents.map(e=>({type:e.type,val:e.val,hits:e.hits,parts:e.parts})), suppressed, meters:lastMeters, warm}) };
+window.__obs = { ents, state:()=>({human:humanState+' '+hBackend+' '+Math.round(hMs)+'ms '+hErr, ents:ents.map(e=>({type:e.type,val:e.val,hits:e.hits,parts:e.parts})), suppressed, meters:lastMeters, warm}) };
 })();
 </script>
 </body>
