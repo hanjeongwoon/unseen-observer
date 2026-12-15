@@ -60,7 +60,7 @@
 
 <div class="top">
   <div class="status" id="status">관측 준비 중…</div>
-  <div class="meters">
+  <div class="meters hidden">
     <span>미동</span><div class="bar"><i id="mMotion"></i></div>
     <span>빛</span><div class="bar"><i id="mLight"></i></div>
     <span>색</span><div class="bar"><i id="mColor"></i></div>
@@ -71,7 +71,7 @@
 </div>
 
 <div class="bottom">
-  <button id="evBtn">근거 보기</button>
+  <button id="modeBtn" class="on">사람 형체만</button>
   <div class="sens">감도<input type="range" id="sens" min="0" max="100" value="50"></div>
   <button id="colBtn">기록 <span id="colCount">0</span></button>
 </div>
@@ -82,15 +82,9 @@
   <div class="card">
     <h1>틈새 관측기</h1>
     <div class="sub">눈이 놓치는 틈새의 존재를 붙잡는 관측 장치</div>
-    <p class="note"><b>정직하게 말씀드리면</b>, 이 앱은 유령이나 영혼을 찾지 못해요. 그런 걸 감지하는 AI는 없습니다. 대신 카메라와 마이크가 <b>실제로 측정한</b>, 사람이 알아채기 어려운 미세 신호만 골라 ‘존재’ 모습으로 보여줍니다. 신호가 없으면 아무것도 나타나지 않아요. 무작위로 지어내는 존재는 하나도 없습니다.</p>
-    <ul>
-      <li><b>카메라</b> 눈에 안 띄는 미세 움직임, 밝기·색 변화, 어둠 속 변화, 근적외선 깜빡임 (리모컨·보안카메라 적외선 등)</li>
-      <li><b>마이크</b> 18~22kHz 초음파 (듣기만 하고 소리는 내지 않아요)</li>
-      <li><b>가속도·자이로</b> 몸으로 못 느끼는 미세 진동</li>
-      <li><b>자기 센서</b> 주변 자기장의 이상 변화 (자석, 전선, 전자기기, 금속)</li>
-    </ul>
-    <p style="font-size:13px;color:#cfdbea">감지되면 그 자리에 <b>실제로 변한 픽셀의 윤곽(실루엣)</b>, 변화를 키워 보여주는 <b>증폭 영상</b>, 크기·기울기·이동 경로를 그대로 보여줘요. 소리·진동·자기장은 측정된 파형 모양으로 보여줍니다. 꾸며낸 몸이나 이름은 붙이지 않아요.</p>
-    <p style="font-size:13px;color:var(--dim)">휴대폰을 벽이나 책상에 기대 고정해 두면 잘 잡혀요. 크게 움직이는 것(걸어가는 사람 등)은 이미 눈에 보이니 무시합니다. 감지된 것을 탭하면 모습과 측정값이 기록에 저장돼요. 밝은 조명·화면 반사처럼 과하게 밝은 곳은 오탐을 막기 위해 분석에서 뺍니다. 영상은 기기 밖으로 전송되지 않습니다.</p>
+    <p class="note"><b>정직하게 말씀드리면</b>, 귀신이나 영혼을 찾는 AI는 없어요. 이 앱은 카메라 영상에서 <b>AI 인체 인식 모델</b>이 얼굴·몸·팔·다리 같은 <b>사람의 형체를 실제로 찾았을 때만</b> 그 윤곽과 뼈대를 보여줘요. 그래서 화면에 실제 사람이 있으면 그 사람이 잡히고, 어둡거나 흐릿한 곳의 사람 모양도 모델이 정말 사람 형체로 판단했을 때만 나타나요. 아무것도 지어내지 않아요.</p>
+    <p style="font-size:13px;color:#cfdbea">아래 버튼을 <b>모든 신호</b>로 바꾸면 미세 움직임, 근적외선 깜빡임, 초음파, 진동, 자기장 감지도 함께 보여줘요. 사물은 인식하지 않아요.</p>
+    <p style="font-size:13px;color:var(--dim)">휴대폰을 어딘가에 기대 고정해 두면 잘 잡혀요. 감지된 형체를 탭하면 그 모습이 기록에 저장돼요. 영상은 기기 밖으로 전송되지 않습니다.</p>
     <div class="center"><button class="main" id="startBtn">관측 시작</button></div>
     <p id="err" style="color:#ff9a8a;text-align:center;font-size:13px"></p>
   </div>
@@ -122,6 +116,7 @@ const TYPES = {
   nir:    {name:'카메라', sig:'근적외선 의심 깜빡임', col:[255,90,140]},
   vib:    {name:'가속도·자이로', sig:'미세 진동', col:[255,170,90]},
   mag:    {name:'자기 센서', sig:'자기장 이상', col:[110,220,255]},
+  human:  {name:'사람 형체 인식', sig:'사람 형체', col:[150,255,200]},
 };
 
 // ---------- processing layout ----------
@@ -410,6 +405,8 @@ function extractShape(type, gx0, gy0, gx1, gy1){
   return { x0:x0/PW, y0:y0/PH, w:w/PW, h:h/PH, ncx:(x0+mx)/PW, ncy:(y0+my)/PH, angle, elong:Math.sqrt(l1/l2),
     fill: cnt/(w*h), area: cnt/(PW*PH)*100, len: Math.sqrt(l1)*4/PW, sil:silC, amp:ampC, px:cnt };
 }
+function formWords(sh){ let deg = Math.round(-sh.angle*180/Math.PI); if (deg<0) deg+=180;
+  return sh.elong > 2.2 ? ((deg>60&&deg<120) ? '세로로 길쭉한 형태' : (deg<30||deg>150) ? '가로로 길쭉한 형태' : '비스듬히 기운 형태') : sh.fill < .2 ? '흩어진 점·줄기 모양' : '뭉친 덩어리 모양'; }
 function describeShape(sh, trail){
   let deg = Math.round(-sh.angle*180/Math.PI); if (deg<0) deg+=180;
   let form;
@@ -477,7 +474,7 @@ function sensorsStep(){
 }
 
 // ---------- rendering ----------
-let showEvidence = false;
+let humanOnly = true;
 function draw(now){
   requestAnimationFrame(draw);
   if (!stream || !W || vid.readyState < 2) return;
@@ -490,7 +487,7 @@ function draw(now){
   vg.addColorStop(0,'rgba(0,10,12,0)'); vg.addColorStop(1,'rgba(0,10,12,.7)'); vctx.fillStyle=vg; vctx.fillRect(0,0,W,H);
   vctx.fillStyle='rgba(126,240,208,.035)'; const sy=(now/12)%H; vctx.fillRect(0,sy,W,2);
 
-  if (showEvidence && score){
+  if (false){
     const cw=W/GX, ch=H/GY;
     for (let g=0; g<GX*GY; g++){ if(!cellType[g] || score[g]<=0) continue; const c=TYPES[cellType[g]].col;
       vctx.fillStyle=`rgba(${c[0]},${c[1]},${c[2]},${Math.min(.55, score[g]/14)})`;
@@ -501,7 +498,9 @@ function draw(now){
     const e = ents[i]; const age = now - e.seen;
     if (age > 1600){ ents.splice(i,1); continue; }
     const fadeIn = Math.min(1,(now-e.born)/500), fade = Math.min(fadeIn, 1 - Math.max(0,age-300)/1300);
-    drawEntity(e, fade, now);
+    e.rect = null;
+    if (e.type === 'human') drawHuman(e, fade, now);
+    else if (!humanOnly) drawEntity(e, fade, now);
   }
 }
 function splitReason(r){ const parts=r.split(' · '); const out=['']; for(const p of parts){ const cur=out[out.length-1]; if(cur && (cur+' · '+p).length>30) out.push(p); else out[out.length-1]= cur? cur+' · '+p : p; } return out; }
@@ -527,11 +526,11 @@ function drawEntity(e, a, now){
     vctx.imageSmoothingEnabled = true; vctx.globalAlpha = a*.92;
     vctx.drawImage(sh.amp, rx, ry, rw, rh);
     // 2) the real silhouette of what changed, as a glow
-    const tint = document.createElement('canvas'); tint.width = sh.sil.width; tint.height = sh.sil.height;
-    const tc = tint.getContext('2d'); tc.drawImage(sh.sil,0,0); tc.globalCompositeOperation='source-in'; tc.fillStyle=col; tc.fillRect(0,0,tint.width,tint.height);
-    vctx.globalCompositeOperation='lighter'; vctx.globalAlpha = a*.9;
-    vctx.filter = 'blur(3px)'; vctx.drawImage(tint, rx, ry, rw, rh); vctx.filter='none';
-    vctx.globalAlpha = a*.75; vctx.drawImage(tint, rx, ry, rw, rh);
+    if (!sh.tint){ const tint = document.createElement('canvas'); tint.width = sh.sil.width; tint.height = sh.sil.height;
+      const tc = tint.getContext('2d'); tc.drawImage(sh.sil,0,0); tc.globalCompositeOperation='source-in'; tc.fillStyle=col; tc.fillRect(0,0,tint.width,tint.height); sh.tint = tint; }
+    vctx.globalCompositeOperation='lighter'; vctx.globalAlpha = a*.5;
+    vctx.drawImage(sh.tint, rx-3, ry-3, rw+6, rh+6);
+    vctx.globalAlpha = a*.8; vctx.drawImage(sh.tint, rx, ry, rw, rh);
     vctx.globalCompositeOperation='source-over'; vctx.globalAlpha = a;
     // 3) posture: principal axis through the centre of mass
     const cx = sh.ncx*W, cy = sh.ncy*H, L = Math.min(Math.max(rw,rh)*.55, Math.max(14, sh.len*W*1.2));
@@ -555,12 +554,8 @@ function drawEntity(e, a, now){
   for (const [qx,qy] of [[0,0],[1,0],[1,1],[0,1]]){ const x=rx+qx*rw, y=ry+qy*rh, sx=qx?-1:1, sy=qy?-1:1;
     vctx.beginPath(); vctx.moveTo(x, y+sy*Lc); vctx.lineTo(x,y); vctx.lineTo(x+sx*Lc,y); vctx.stroke(); }
   // labels
-  const lines = [{t:`${T.sig} · ${T.name} · 기준의 ×${e.val.toFixed(1)}`}];
-  if (e.shape) splitReason(describeShape(e.shape, e.trail)).forEach(t=>lines.push({t, c:'#e9f2ff'}));
-  else lines.push({t: e.type==='audio' ? '모양: 스펙트로그램 (가로 시간, 세로 주파수)' : '모양: 최근 8초 측정 그래프', c:'#e9f2ff'});
-  splitReason(e.reason||'').forEach(t=>lines.push({t, c:'rgba(200,215,235,.85)'}));
-  if (e.ai) lines.push({t:`AI 인식: ${e.ai}`, c:'#fff3a0'});
-  lines.push({t:'탭하면 기록에 저장', c:'rgba(126,240,208,.9)'});
+  const lines = [{t:T.sig}];
+  if (e.shape) lines.push({t: formWords(e.shape), c:'#e9f2ff'});
   const bx = Math.max(150, Math.min(W-150, rx+rw/2));
   const by = ry+rh+8 + lines.length*15 + 30 > H-80 ? Math.max(70, ry - lines.length*15 - 30) : ry+rh+8;
   textBlock(lines, bx, by, col);
@@ -572,16 +567,18 @@ function drawEntity(e, a, now){
 function meters(sl){
   const set=(id,v)=>$(id).style.width = Math.max(0,Math.min(100,v*100))+'%';
   set('mMotion', lastMeters.motion); set('mLight', lastMeters.light); set('mColor', lastMeters.color); set('mAudio', sl.audio); set('mVib', sl.vib); set('mMag', sl.mag);
-  const live = ents.filter(e=>performance.now()-e.seen<400);
+  const live = ents.filter(e=>performance.now()-e.seen<(e.type==='human'?1200:400));
   let html;
-  if (suppressed && !live.length) html = suppressed;
-  else if (live.length) html = `<b>감지됨</b> ${live.map(e=>TYPES[e.type].sig).join(', ')}`;
-  else html = '관측 중… <b>감지된 신호 없음</b><br><span style="color:var(--dim);font-size:12px">신호가 기준을 넘을 때만 나타나요</span>';
+  if (false) {}
+  const shown = live.filter(e => e.type==='human' ? e.hits>=2 : !humanOnly);
+  if (suppressed && !shown.length && !humanOnly) html = suppressed;
+  else if (shown.length) html = `<b>감지됨</b> ${[...new Set(shown.map(e=>TYPES[e.type].sig))].join(', ')}`;
+  else html = humanOnly ? '관측 중… <b>사람 형체 없음</b>' : '관측 중… <b>감지된 신호 없음</b>';
   const off = [];
   if (!analyser) off.push('마이크');
   if (!motionOK) off.push('진동 센서');
   if (magMode === 'none') off.push('자기 센서');
-  html += `<br><span style="color:var(--dim);font-size:12px">AI 사물 인식: ${aiState}</span>`;
+  html += `<br><span style="color:var(--dim);font-size:12px">인체 인식 AI: ${humanState}</span>`;
   if (off.length) html += `<br><span style="color:var(--dim);font-size:12px">이 기기에서 꺼짐: ${off.join(', ')}</span>`;
   $('status').innerHTML = html;
 }
@@ -601,61 +598,150 @@ view.addEventListener('pointerdown', ev => {
   tc.fillStyle='#000'; tc.fillRect(0,0,160,160);
   tc.drawImage(view, (rx+rw/2)*DPR-side/2, (ry+rh/2)*DPR-side/2, side, side, 0,0,160,160);
   const T = TYPES[e.type];
-  const entry = { type:e.type, name:T.name, sig:T.sig, peak:+(e.peak||e.val).toFixed(2), reason:e.reason||'', form: e.shape ? describeShape(e.shape, e.trail) : '', ai: e.ai||'', dur:+((e.seen-e.born)/1000).toFixed(1),
-    area: e.shape ? +e.shape.area.toFixed(1) : null, at: new Date().toISOString(), img: t.toDataURL('image/jpeg',.7) };
+  const entry = { type:e.type, sig:T.sig, form: e.type==='human' ? e.parts : e.shape ? formWords(e.shape) : '', at: new Date().toISOString(), img: t.toDataURL('image/jpeg',.7) };
   log.unshift(entry); saveLog();
   ents.splice(ents.indexOf(e),1);
   $('flash').style.opacity=.6; setTimeout(()=>$('flash').style.opacity=0,80);
-  toast(`기록 저장: ${T.sig}`, `${entry.form || entry.reason || T.sig} · ${entry.dur}초간 관측`);
+  toast(`기록 저장: ${T.sig}`, entry.form || '');
   beep();
 });
 let tt; function toast(a,b){ const el=$('toast'); el.innerHTML=a+(b?`<small>${b}</small>`:''); el.classList.add('on'); clearTimeout(tt); tt=setTimeout(()=>el.classList.remove('on'),2200); }
 let bctx; function beep(){ try{ bctx = bctx || new AudioContext(); [660,990].forEach((f,i)=>{ const o=bctx.createOscillator(), g=bctx.createGain(), t0=bctx.currentTime+i*.07; o.frequency.value=f; g.gain.setValueAtTime(.1,t0); g.gain.exponentialRampToValueAtTime(.001,t0+.2); o.connect(g).connect(bctx.destination); o.start(t0); o.stop(t0+.25); }); }catch(e){} }
 function showCollection(){
   const grid = $('colGrid');
-  grid.innerHTML = log.length ? log.map(e=>`<div class="item"><img src="${e.img}" alt=""><b style="color:rgb(${TYPES[e.type].col})">${e.sig}</b><br>${TYPES[e.type].name}${e.form?`<br><span style="color:#e9f2ff">${e.form}</span>`:''}<br><span style="color:#bcd">${e.reason||''}</span>${e.ai?`<br><span style="color:#fff3a0">AI 인식: ${e.ai}</span>`:''}<br>최대 ×${e.peak} · ${e.dur}초${e.area!=null?` · 화면 ${e.area}%`:''}<br><span style="color:var(--dim)">${new Date(e.at).toLocaleString('ko-KR')}</span></div>`).join('')
+  grid.innerHTML = log.length ? log.map(e=>`<div class="item"><img src="${e.img}" alt=""><b style="color:rgb(${(TYPES[e.type]||TYPES.motion).col})">${e.sig}</b>${e.form?`<br><span style="color:#e9f2ff">${e.form}</span>`:''}<br><span style="color:var(--dim)">${new Date(e.at).toLocaleString('ko-KR')}</span></div>`).join('')
     : '<p style="color:var(--dim);grid-column:1/-1;text-align:center">아직 저장한 기록이 없어요.</p>';
   $('colOv').classList.remove('hidden');
 }
 $('colBtn').onclick = showCollection;
 $('colClose').onclick = () => $('colOv').classList.add('hidden');
 $('colClear').onclick = () => { log = []; saveLog(); showCollection(); };
-$('evBtn').onclick = () => { showEvidence = !showEvidence; $('evBtn').classList.toggle('on', showEvidence); };
+$('modeBtn').onclick = () => { humanOnly = !humanOnly; $('modeBtn').classList.toggle('on', humanOnly); $('modeBtn').textContent = humanOnly ? '사람 형체만' : '모든 신호'; };
 
-// ---------- AI object recognition (labels only, never creates a detection) ----------
-const KO = {person:'사람',bicycle:'자전거',car:'자동차',motorcycle:'오토바이',bird:'새',cat:'고양이',dog:'개',horse:'말',sheep:'양',cow:'소',
-  bottle:'병',cup:'컵',chair:'의자',couch:'소파','potted plant':'화분',bed:'침대','dining table':'식탁',tv:'TV',laptop:'노트북',mouse:'마우스',
-  remote:'리모컨',keyboard:'키보드','cell phone':'휴대폰',book:'책',clock:'시계',vase:'꽃병',teddy_bear:'인형','teddy bear':'인형',backpack:'가방',
-  umbrella:'우산',handbag:'핸드백',bowl:'그릇',banana:'바나나',apple:'사과',refrigerator:'냉장고',sink:'싱크대',oven:'오븐',microwave:'전자레인지',
-  toothbrush:'칫솔','hair drier':'드라이어',scissors:'가위',kite:'연',sink2:'',bear:'곰'};
-let aiModel = null, aiState = '불러오는 중', aiDets = [], aiBusy = false;
-function loadScript(src){ return new Promise((ok,no)=>{ const s=document.createElement('script'); s.src=src; s.onload=ok; s.onerror=no; document.head.appendChild(s); }); }
-async function startAI(){
+// ---------- human-form recognition (BodyPix), run in a Web Worker so the screen never freezes ----------
+const TFJS = 'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js';
+const BODYPIX = 'https://cdn.jsdelivr.net/npm/@tensorflow-models/body-pix@2.2.1/dist/body-pix.min.umd.js';
+const WORKER_SRC = `
+let model = null;
+self.onmessage = async (ev) => {
+  const m = ev.data;
+  if (m.type === 'init'){
+    try{
+      importScripts(m.tf, m.bp);
+      let ok = false; try{ ok = await tf.setBackend('webgl'); }catch(e){}
+      if (!ok) await tf.setBackend('cpu');
+      await tf.ready();
+      const bodyPix = self['body-pix'] || self.bodyPix;
+      model = await bodyPix.load({architecture:'MobileNetV1', outputStride:16, multiplier:0.5, quantBytes:2});
+      self.postMessage({type:'ready', backend: tf.getBackend()});
+    }catch(e){ self.postMessage({type:'fail', err: String(e)}); }
+  } else if (m.type === 'frame' && model){
+    try{
+      const img = new ImageData(new Uint8ClampedArray(m.buf), m.w, m.h);
+      const ps = await model.segmentMultiPerson(img, {internalResolution:'medium', segmentationThreshold:0.6, maxDetections:4, scoreThreshold:0.3, nmsRadius:20, minKeypointScore:0.3, refineSteps:5});
+      const people = ps.map(p => ({ mask: new Uint8Array(p.data), kps: p.pose.keypoints.map(k => [k.part, k.position.x/m.w, k.position.y/m.h, k.score]) }));
+      self.postMessage({type:'result', w:m.w, h:m.h, people}, people.map(p => p.mask.buffer));
+    }catch(e){ self.postMessage({type:'result', w:m.w, h:m.h, people:[], err:String(e)}); }
+  }
+};`;
+let hw = null, humanState = '불러오는 중', hBusy = false;
+const hcan = document.createElement('canvas'), hctx = hcan.getContext('2d', {willReadFrequently:true});
+const PARTS = { face:['nose','leftEye','rightEye','leftEar','rightEar'], body:['leftShoulder','rightShoulder','leftHip','rightHip'],
+  arm:['leftElbow','rightElbow','leftWrist','rightWrist'], leg:['leftKnee','rightKnee','leftAnkle','rightAnkle'] };
+const BONES = [['leftShoulder','rightShoulder'],['leftHip','rightHip'],['leftShoulder','leftHip'],['rightShoulder','rightHip'],
+  ['leftShoulder','leftElbow'],['leftElbow','leftWrist'],['rightShoulder','rightElbow'],['rightElbow','rightWrist'],
+  ['leftHip','leftKnee'],['leftKnee','leftAnkle'],['rightHip','rightKnee'],['rightKnee','rightAnkle'],['leftEye','rightEye'],['nose','leftEye'],['nose','rightEye'],['leftEye','leftEar'],['rightEye','rightEar']];
+function startHuman(){
   try{
-    await loadScript('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js');
-    await loadScript('https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js');
-    aiModel = await cocoSsd.load({base:'lite_mobilenet_v2'}); aiState = '준비됨';
-    setInterval(aiStep, 800);
-  }catch(e){ aiState = '못 불러옴'; }
+    hw = new Worker(URL.createObjectURL(new Blob([WORKER_SRC], {type:'text/javascript'})));
+    hw.onmessage = ev => {
+      const m = ev.data;
+      if (m.type === 'ready'){ humanState = '준비됨'; sendFrame(); }
+      else if (m.type === 'fail'){ humanState = '불러오지 못함 (인터넷 연결 확인)'; }
+      else if (m.type === 'result'){ hBusy = false; onPeople(m); setTimeout(sendFrame, 120); }
+    };
+    hw.onerror = () => { humanState = '불러오지 못함'; };
+    hw.postMessage({type:'init', tf:TFJS, bp:BODYPIX});
+  }catch(e){ humanState = '이 기기에서 지원 안 됨'; }
 }
-async function aiStep(){
-  if (!aiModel || aiBusy || vid.readyState < 2) return; aiBusy = true;
+function sendFrame(){
+  if (!hw || hBusy) return;
+  if (document.hidden || vid.readyState < 2 || !W){ setTimeout(sendFrame, 300); return; }
+  const w = 224, h = Math.round(224*H/W/8)*8;
+  if (hcan.width !== w || hcan.height !== h){ hcan.width = w; hcan.height = h; }
+  hctx.drawImage(vid, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, w, h);
+  const d = hctx.getImageData(0,0,w,h);
+  hBusy = true; hw.postMessage({type:'frame', w, h, buf:d.data.buffer}, [d.data.buffer]);
+}
+function onPeople(m){
+  const now = performance.now();
+  for (const p of m.people){
+    const k = {}; for (const [part,x,y,sc] of p.kps) if (sc > .35) k[part] = [x,y];
+    const has = g => PARTS[g].filter(n => k[n]).length;
+    const face = has('face') >= 2, body = has('body') >= 2, arm = has('arm') >= 1, leg = has('leg') >= 1;
+    let cnt = 0, x0=1e9, y0=1e9, x1=-1, y1=-1;
+    for (let y=0;y<m.h;y++) for (let x=0;x<m.w;x++) if (p.mask[y*m.w+x]){ cnt++; if(x<x0)x0=x; if(x>x1)x1=x; if(y<y0)y0=y; if(y>y1)y1=y; }
+    // a human form only when the model sees a face or torso plus limbs, and a real body area
+    if (cnt < m.w*m.h*.003 || !(face || body) || Object.keys(k).length < 4) continue;
+    const parts = [face&&'얼굴', body&&'몸통', arm&&'팔', leg&&'다리'].filter(Boolean).join(' · ');
+    // silhouette canvas from the model's own mask
+    const sil = document.createElement('canvas'); sil.width = m.w; sil.height = m.h;
+    const id = new ImageData(m.w, m.h);
+    for (let i=0;i<p.mask.length;i++) if (p.mask[i]){ const o=i*4; id.data[o]=150; id.data[o+1]=255; id.data[o+2]=200; id.data[o+3]=200; }
+    sil.getContext('2d').putImageData(id,0,0);
+    const box = [x0/m.w, y0/m.h, (x1+1)/m.w, (y1+1)/m.h];
+    let best = null, bi = 0;
+    for (const e of ents){ if (e.type!=='human' || e.mt===now) continue;
+      const ix = Math.max(0, Math.min(e.box[2],box[2]) - Math.max(e.box[0],box[0])), iy = Math.max(0, Math.min(e.box[3],box[3]) - Math.max(e.box[1],box[1]));
+      const u = (e.box[2]-e.box[0])*(e.box[3]-e.box[1]) + (box[2]-box[0])*(box[3]-box[1]) - ix*iy; const iou = ix*iy/u;
+      if (iou > bi && iou > .2){ bi = iou; best = e; } }
+    if (best) Object.assign(best, {box, k, sil, parts, seen: now, mt: now, hits: best.hits+1});
+    else ents.push({id: entSeq++, type:'human', box, k, sil, parts, hits:1, born: now, seen: now, mt: now, val:1});
+  }
+}
+function drawHuman(e, a, now){
+  if (e.hits < 2) return;   // must be seen in two model passes in a row
+  const [r,g,b] = TYPES.human.col;
+  const rx = e.box[0]*W, ry = e.box[1]*H, rw = (e.box[2]-e.box[0])*W, rh = (e.box[3]-e.box[1])*H;
+  vctx.save();
+  // silhouette from the segmentation mask, with a soft halo
+  vctx.globalCompositeOperation = 'lighter';
+  vctx.globalAlpha = a*.25; vctx.drawImage(e.sil, -4, -4, W+8, H+8);
+  vctx.globalAlpha = a*(.5 + .1*Math.sin(now/400)); vctx.drawImage(e.sil, 0, 0, W, H);
+  vctx.globalCompositeOperation = 'source-over'; vctx.globalAlpha = a;
+  // skeleton
+  vctx.strokeStyle = 'rgba(255,255,255,.9)'; vctx.lineWidth = 2.5; vctx.lineCap = 'round';
+  for (const [p,q] of BONES){ if (!e.k[p] || !e.k[q]) continue; vctx.beginPath(); vctx.moveTo(e.k[p][0]*W, e.k[p][1]*H); vctx.lineTo(e.k[q][0]*W, e.k[q][1]*H); vctx.stroke(); }
+  vctx.fillStyle = `rgb(${r},${g},${b})`;
+  for (const n in e.k){ vctx.beginPath(); vctx.arc(e.k[n][0]*W, e.k[n][1]*H, 4, 0, 7); vctx.fill(); }
+  // frame
+  vctx.strokeStyle=`rgba(${r},${g},${b},.95)`; vctx.lineWidth=1.5; const Lc=12;
+  for (const [qx,qy] of [[0,0],[1,0],[1,1],[0,1]]){ const x=rx+qx*rw, y=ry+qy*rh, sx=qx?-1:1, sy=qy?-1:1;
+    vctx.beginPath(); vctx.moveTo(x, y+sy*Lc); vctx.lineTo(x,y); vctx.lineTo(x+sx*Lc,y); vctx.stroke(); }
+  const lines = [{t:'사람 형체'}, {t:e.parts, c:'#e9f2ff'}];
+  const bx = Math.max(110, Math.min(W-110, rx+rw/2));
+  textBlock(lines, bx, ry+rh+40 > H-80 ? Math.max(70, ry-46) : ry+rh+8, `rgb(${r},${g},${b})`);
+  vctx.restore();
+  e.rect = [rx, ry, rw, rh];
+}
+
+// ---------- camera watchdog: a stalled stream is restarted instead of freezing ----------
+let lastT = -1, stall = 0;
+async function restartCamera(){
+  try{ stream && stream.getTracks().forEach(t=>t.stop()); }catch(e){}
   try{
-    const preds = await aiModel.detect(vid, 10, .5);
-    aiDets = preds.map(p=>({ cls:p.class, score:p.score,
-      x0:(p.bbox[0]-crop.sx)/crop.sw, y0:(p.bbox[1]-crop.sy)/crop.sh, x1:(p.bbox[0]+p.bbox[2]-crop.sx)/crop.sw, y1:(p.bbox[1]+p.bbox[3]-crop.sy)/crop.sh }));
-    for (const e of ents){
-      if (!e.shape){ continue; }
-      const sh = e.shape; let best=null, bo=0;
-      for (const d of aiDets){
-        const ix = Math.max(0, Math.min(sh.x0+sh.w, d.x1) - Math.max(sh.x0, d.x0)), iy = Math.max(0, Math.min(sh.y0+sh.h, d.y1) - Math.max(sh.y0, d.y0));
-        const ov = ix*iy / (sh.w*sh.h); if (ov > .3 && ov*d.score > bo){ bo = ov*d.score; best = d; }
-      }
-      e.ai = best ? `${KO[best.cls]||best.cls} (${Math.round(best.score*100)}%) 위에서 일어난 변화` : '';
-    }
+    stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}, width:{ideal:640}, height:{ideal:480}}, audio:false});
+    vid.srcObject = stream; await vid.play().catch(()=>{});
   }catch(e){}
-  aiBusy = false;
 }
+setInterval(() => {
+  if (!stream || document.hidden) return;
+  if (vid.paused) vid.play().catch(()=>{});
+  if (vid.currentTime === lastT) stall++; else stall = 0;
+  lastT = vid.currentTime;
+  if (stall >= 3){ stall = 0; restartCamera(); }
+}, 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && stream) vid.play().catch(()=>{}); });
 
 // ---------- start ----------
 let stream = null;
@@ -672,12 +758,20 @@ $('startBtn').onclick = async () => {
   }catch(e){ $('err').textContent = '카메라를 열 수 없어요. 권한을 허용했는지, https 주소로 열었는지 확인해 주세요.'; return; }
   vid.srcObject = stream; await vid.play().catch(()=>{});
   await new Promise(r => vid.readyState >= 2 ? r() : vid.onloadeddata = r);
-  setup(); startAudio(); startAI();
+  setup(); startAudio(); startHuman();
   $('intro').classList.add('hidden');
-  setInterval(() => { if (vid.readyState>=2){ visionStep(); meters(sensorsStep()); } }, 66);
+  let budget = 66;
+  const loop = () => {
+    const t0 = performance.now();
+    if (vid.readyState>=2 && !document.hidden){ visionStep(); meters(sensorsStep()); }
+    const took = performance.now() - t0;
+    budget = Math.min(250, Math.max(66, took*3));   // slow phones get a slower analysis rate, the screen stays smooth
+    setTimeout(loop, budget);
+  };
+  loop();
 };
 requestAnimationFrame(draw);
-window.__obs = { ents, state:()=>({ents:ents.map(e=>({type:e.type,val:e.val})), suppressed, meters:lastMeters, warm}) };
+window.__obs = { ents, state:()=>({human:humanState, ents:ents.map(e=>({type:e.type,val:e.val,hits:e.hits,parts:e.parts})), suppressed, meters:lastMeters, warm}) };
 })();
 </script>
 </body>
