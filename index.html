@@ -76,14 +76,15 @@
 <div class="overlay" id="intro">
   <div class="card">
     <h1>틈새 관측기</h1>
-    <div class="sub">눈이 놓치는 곳의 사람 형체를 찾아 뼈대로 보여주는 관측 장치</div>
+    <div class="sub">눈이 놓치는 형체와 신호를 찾아 보여주는 관측 장치</div>
     <p class="note"><b>정직하게 말씀드리면</b>, 귀신이나 영혼을 찾는 AI는 없어요. 이 앱은 AI 인체 인식 모델이 카메라 영상에서 <b>사람의 형체를 실제로 찾았을 때만</b> 그 뼈대와 얼굴 선을 그려요. 화면에 실제 사람이 있으면 그 사람이 잡히고, 어둡거나 멀거나 이불에 덮여 잘 안 보이는 사람도 모델이 정말 사람으로 판단했을 때만 나타나요. 아무것도 지어내지 않아요.</p>
+    <p class="note" style="border-left-color:#c4aaff">센서도 함께 켜져요. 눈으로 보기 힘든 <b>미세 움직임</b>(보라색 점), 들리지 않는 <b>초음파</b>(분홍 물결), <b>자기장 변화</b>(하늘색 곡선)를 이 폰의 평소 잡음보다 뚜렷하게 클 때만 보여줘요. 정체를 판단하지는 않고, 실제로 측정된 신호만 보여줘요. 마이크는 듣기만 하고 소리를 내지 않아요.</p>
     <ul>
       <li><b>뼈대</b>: 머리·어깨·팔·손·엉덩이·다리·발 33곳 관절</li>
       <li><b>얼굴</b>: 얼굴 윤곽, 눈, 눈썹, 입술, 콧날</li>
       <li>누워 있는 사람, 어두운 방, 멀리 있는 얼굴도 확대·보정해서 찾아요</li>
     </ul>
-    <p style="font-size:13px;color:var(--dim)">휴대폰을 어딘가에 기대 두면 잘 잡혀요. 잡힌 형체를 <b>탭하면 기록에 저장</b>되고, <b>촬영</b>을 누르면 밝기·선명도를 보정한 사진을 남겨요. 카메라 권한만 필요하고, 영상과 사진은 기기 밖으로 나가지 않아요. AI 모델은 처음 한 번만 받아서 폰에 저장해 두니, 다음부터는 빨리 켜져요.</p>
+    <p style="font-size:13px;color:var(--dim)">휴대폰을 어딘가에 기대 두면 잘 잡혀요. 잡힌 형체를 <b>탭하면 기록에 저장</b>되고, <b>촬영</b>을 누르면 밝기·선명도를 보정한 사진을 남겨요. 카메라·마이크·움직임 센서 권한을 써요. 영상·소리·사진은 기기 밖으로 나가지 않아요. AI 모델은 처음 한 번만 받아서 폰에 저장해 두니, 다음부터는 빨리 켜져요.</p>
     <div class="center"><button class="main" id="startBtn">관측 시작</button></div>
     <p id="err" style="color:#ff9a8a;text-align:center;font-size:13px"></p>
   </div>
@@ -266,7 +267,8 @@ function setPill(){
   let dot = '#f5c84c', txt = aiState;
   if (aiState === '작동 중') dot = '#5df29a';
   if (aiErr && aiState !== '작동 중') dot = '#ff6b5c';
-  $('aiPill').innerHTML = `<i style="background:${dot}"></i>인체 AI · ${txt}`;
+  const sens = ['카메라', SIG.mic ? '마이크' : '', SIG.magMode !== 'none' ? '자기 센서' : ''].filter(Boolean).join('·');
+  $('aiPill').innerHTML = `<i style="background:${dot}"></i>인체 AI · ${txt} <span style="color:var(--dim)">| ${sens}</span>`;
 }
 function startAI(){
   try{
@@ -295,7 +297,7 @@ async function openCamera(){
     video:{ facingMode:{ideal:facing}, width:{ideal:1280}, height:{ideal:720} } });
   vid.srcObject = stream; await vid.play().catch(()=>{});
   await new Promise(r => vid.readyState >= 2 ? r() : vid.onloadeddata = r);
-  layout();
+  layout(); PW = 0;   // signal analysis relearns this camera's noise
 }
 function layout(){
   DPR = Math.min(2, devicePixelRatio || 1); W = innerWidth; H = innerHeight;
@@ -304,7 +306,7 @@ function layout(){
   if (va > sa){ crop.sh = vh; crop.sw = vh*sa; crop.sx = (vw-crop.sw)/2; crop.sy = 0; }
   else { crop.sw = vw; crop.sh = vw/sa; crop.sx = 0; crop.sy = (vh-crop.sh)/2; }
 }
-addEventListener('resize', () => { if (stream) layout(); });
+addEventListener('resize', () => { if (stream){ layout(); PW = 0; } });
 const mirrored = () => facing === 'user';
 
 // keep the screen on while observing
@@ -450,6 +452,7 @@ function frame(now){
   vctx.restore();
   const vg = vctx.createRadialGradient(W/2,H/2,Math.min(W,H)*.3,W/2,H/2,Math.max(W,H)*.75);
   vg.addColorStop(0,'rgba(0,10,12,0)'); vg.addColorStop(1,'rgba(0,10,12,.65)'); vctx.fillStyle = vg; vctx.fillRect(0,0,W,H);
+  drawSignals(vctx, W, H, 1, mirrored(), now);
   for (let i=people.length-1; i>=0; i--){
     const e = people[i], age = now - e.seen;
     if (age > life()){ people.splice(i, 1); continue; }
@@ -465,6 +468,177 @@ function frame(now){
 }
 requestAnimationFrame(frame);
 
+// ---------------- signals: micro-motion (camera), ultrasound (microphone, listen only), magnetic field ----------------
+// Each shows only when the measurement rises clearly above this phone's own learned noise and stays there.
+// Places where the AI already sees a person are left out, so ordinary human movement is not counted twice.
+const sensK = () => 4.2 - (+$('sens').value)/100*2.6;            // threshold: 4.2 ... 1.6 times the noise
+const SIG = { track:[], motion:[], audio:0, mag:0, magMode:'none', mic:false };
+const pcan = document.createElement('canvas'), pc = pcan.getContext('2d', {willReadFrequently:true});
+const CELL = 8; let PW = 0, PH = 0, GX = 0, GY = 0, bgL, prevL, Epix, floorS, floorM, floorA, actE, score, glareH, warmS = 0, expCool = 0, quietMed = 2;
+function sigReset(){
+  const a = W/H; PH = 128; PW = Math.max(CELL*6, Math.round(128*a/CELL)*CELL); if (a > 1){ PW = 128; PH = Math.max(CELL*6, Math.round(128/a/CELL)*CELL); }
+  pcan.width = PW; pcan.height = PH; GX = PW/CELL; GY = PH/CELL;
+  const N = PW*PH, G = GX*GY;
+  bgL = null; prevL = null; Epix = new Float32Array(N); floorS = new Float32Array(G).fill(2); floorM = new Float32Array(G).fill(1.5);
+  floorA = new Float32Array(G).fill(1); actE = new Float32Array(G); score = new Float32Array(G); glareH = new Uint8Array(G); warmS = 0; SIG.motion = []; SIG.track = [];
+}
+// phone movement (also used to ignore the phone's own shaking)
+let shake = 0, rotNow = 0;
+addEventListener('devicemotion', e => {
+  const a = e.acceleration, r = e.rotationRate; let m = 0;
+  if (a && a.x != null) m = Math.hypot(a.x, a.y, a.z)/0.6;
+  if (r && r.alpha != null){ rotNow = Math.hypot(r.alpha, r.beta, r.gamma); m = Math.max(m, rotNow/12); }
+  shake = Math.max(shake*.9, m);
+});
+function cameraStep(){
+  if (!stream || document.hidden || vid.readyState < 2 || !W) return;
+  if (!PW) sigReset();
+  pc.drawImage(vid, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, PW, PH);
+  const d = pc.getImageData(0, 0, PW, PH).data, N = PW*PH, G = GX*GY, n = CELL*CELL, K = sensK();
+  const L = new Float32Array(N); for (let i=0,j=0;i<N;i++,j+=4) L[i] = .299*d[j] + .587*d[j+1] + .114*d[j+2];
+  if (!bgL){ bgL = L.slice(); prevL = L.slice(); return; }
+  warmS++;
+  for (let i=0;i<N;i++) Epix[i] = Epix[i]*.7 + (Math.abs(L[i]-bgL[i]) + Math.abs(L[i]-prevL[i]))*.3;
+  // cells where the AI sees a person are skipped
+  const busy = new Uint8Array(G);
+  for (const e of people){ if (!e.box) continue; const b = pad(e.box, .04);
+    for (let gy = Math.max(0, Math.floor(b[1]*GY)); gy < Math.min(GY, Math.ceil(b[3]*GY)); gy++)
+      for (let gx = Math.max(0, Math.floor(b[0]*GX)); gx < Math.min(GX, Math.ceil(b[2]*GX)); gx++) busy[gy*GX+gx] = 1; }
+  const s = new Float32Array(G), m = new Float32Array(G), big = new Uint8Array(G), glare = new Uint8Array(G);
+  let shift = 0, active = 0;
+  for (let g=0; g<G; g++){
+    const gx = g % GX, gy = (g/GX)|0; let sd=0, sa=0, fd=0, fa=0, sat=0, bl=0;
+    for (let y=0;y<CELL;y++){ let i = (gy*CELL+y)*PW + gx*CELL;
+      for (let x=0;x<CELL;x++,i++){ const dl = L[i]-bgL[i], df = L[i]-prevL[i]; sd+=dl; sa+=Math.abs(dl); fd+=df; fa+=Math.abs(df); if (L[i]>240) sat++; bl+=bgL[i]; } }
+    m[g] = Math.abs(sd/n); s[g] = Math.max(0, sa/n - m[g]); big[g] = sa/n > 22 ? 1 : 0;
+    actE[g] = actE[g]*.8 + Math.max(0, fa/n - Math.abs(fd/n))*.2;
+    glareH[g] = (sat > n*.04 || bl/n > 200) ? 30 : Math.max(0, glareH[g]-1);   // lamps, glare: ignored for ~3 s
+    shift += sd/n;
+    if (s[g] > floorS[g]*K || m[g] > floorM[g]*K) active++;
+  }
+  for (let g=0; g<G; g++){ const gx = g % GX, gy = (g/GX)|0;
+    for (let dy=-1;dy<=1;dy++) for (let dx=-1;dx<=1;dx++){ const x=gx+dx, y=gy+dy; if (x>=0&&y>=0&&x<GX&&y<GY&&glareH[y*GX+x]) glare[g] = 1; } }
+  shift /= G;
+  // the whole picture changing (exposure, focus, phone moved) is not a detection
+  if (Math.abs(shift) > 2 || shake > 1) expCool = 15; else if (expCool > 0) expCool--;
+  const quiet = !(shake > 1 || expCool > 0 || active > G*.25 || warmS < 30);
+  for (let g=0; g<G; g++){
+    const rs = Math.max(s[g]/floorS[g], actE[g]/floorA[g]), rm = m[g]/floorM[g];
+    const on = quiet && !big[g] && !glare[g] && !busy[g] && (rs > K || rm > K);
+    score[g] = on ? Math.min(score[g] + 1, 12) : Math.max(0, score[g] - .6);
+    if (!on && !big[g] && score[g] === 0 && rs < 1.3 && rm < 1.3){   // learn the noise only where nothing happens
+      floorS[g] += (Math.max(.6, s[g]) - floorS[g])*.03; floorM[g] += (Math.max(.4, m[g]) - floorM[g])*.03; floorA[g] += (Math.max(.3, actE[g]) - floorA[g])*.03; }
+  }
+  if (!quiet) score.fill(0);
+  { const smp = []; for (let k=0;k<300;k++){ const i = (Math.random()*N)|0, g = ((((i/PW)|0)/CELL)|0)*GX + (((i%PW)/CELL)|0); if (!score[g] && !glare[g]) smp.push(Epix[i]); }
+    if (smp.length > 50){ smp.sort((a,b)=>a-b); quietMed += (smp[smp.length>>1] - quietMed)*.1; } }
+  // background: slow, so slow changes still stand out; fast where the change is plain to see
+  for (let g=0; g<G; g++){ const gx = g % GX, gy = (g/GX)|0, a = !quiet ? .5 : big[g] ? .25 : score[g] > 0 ? .02 : .06;
+    for (let y=0;y<CELL;y++){ let i = (gy*CELL+y)*PW + gx*CELL; for (let x=0;x<CELL;x++,i++) bgL[i] += (L[i]-bgL[i])*a; } }
+  prevL = L;
+  // groups of cells that stayed active become one detection; its shape = the changed pixels themselves
+  const seen = new Uint8Array(G), found = [], now = performance.now(), thr = Math.max(2.5, quietMed*K);
+  for (let g=0; g<G; g++){
+    if (seen[g] || score[g] < 6) continue;
+    const st = [g], cells = []; seen[g] = 1;
+    while (st.length){ const k = st.pop(); cells.push(k); const x = k % GX, y = (k/GX)|0;
+      for (let dy=-1;dy<=1;dy++) for (let dx=-1;dx<=1;dx++){ const nx=x+dx, ny=y+dy; if (nx<0||ny<0||nx>=GX||ny>=GY) continue; const j = ny*GX+nx; if (!seen[j] && score[j] >= 6){ seen[j] = 1; st.push(j); } } }
+    if (cells.length > G*.3) continue;
+    const pts = [];
+    for (const k of cells){ const x0 = (k % GX)*CELL, y0 = ((k/GX)|0)*CELL;
+      for (let y=0;y<CELL;y++) for (let x=0;x<CELL;x++){ const i = (y0+y)*PW + x0+x; if (Epix[i] > thr) pts.push([(x0+x+.5)/PW, (y0+y+.5)/PH, Math.min(1, (Epix[i]-thr)/thr)]); } }
+    if (pts.length < 3) continue;
+    found.push({ pts: pts.length > 500 ? pts.filter((_, i) => i % Math.ceil(pts.length/500) === 0) : pts, box: boxOf(pts), seen: now });
+  }
+  // a group must be found again and again (about half a second) before it is shown
+  for (const f of found){ const prev = SIG.track.find(e => ovl(pad(f.box,.03), e.box) > .3); f.hits = prev ? prev.hits + 1 : 1; }
+  const keep = SIG.track.filter(e => now - e.seen < 1200 && !found.some(f => ovl(pad(f.box,.03), e.box) > .3));
+  SIG.track = keep.concat(found);
+  SIG.motion = SIG.track.filter(e => e.hits >= 5);
+}
+setInterval(cameraStep, 100);
+
+// ultrasound 18-22 kHz: the microphone only listens, the phone never makes any sound.
+// Must be a narrow tone, steady, well above this band's usual noise, while voices and clatter are quiet.
+let aSteps = 0, analyser = null, fbuf = null, rate = 48000, binFloor = null, voiceFloor = null, pkPrev = -1, pkStable = 0, aHold = 0;
+async function startMic(){
+  try{
+    const s = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false, noiseSuppression:false, autoGainControl:false}});
+    const ac = new (window.AudioContext || window.webkitAudioContext)(); rate = ac.sampleRate; ac.resume && ac.resume();
+    analyser = ac.createAnalyser(); analyser.fftSize = 2048; analyser.smoothingTimeConstant = .5;
+    ac.createMediaStreamSource(s).connect(analyser); fbuf = new Float32Array(analyser.frequencyBinCount); SIG.mic = true;
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && ac.state !== 'running') ac.resume().catch(()=>{}); });
+  }catch(e){ SIG.mic = false; }
+  setPill();
+}
+function audioStep(){
+  if (!analyser || document.hidden){ SIG.audio = 0; return; }
+  analyser.getFloatFrequencyData(fbuf);
+  const hz = rate/analyser.fftSize, lo = Math.ceil(18000/hz), hi = Math.floor(Math.min(22000, rate/2 - 300)/hz);
+  if (hi - lo < 8){ SIG.audio = 0; return; }
+  if (!binFloor) binFloor = Float32Array.from(fbuf, v => isFinite(v) ? v : -160);
+  let vs = 0, vn = 0; for (let i = Math.ceil(2000/hz); i < Math.floor(16000/hz); i++) if (isFinite(fbuf[i])){ vs += fbuf[i]; vn++; }
+  const voice = vn ? vs/vn : -140; if (voiceFloor == null) voiceFloor = voice;
+  const band = []; let pk = -1, pkDb = -Infinity, pkEx = -Infinity;
+  for (let i=lo;i<=hi;i++){ const v = isFinite(fbuf[i]) ? fbuf[i] : -160; band.push(v); const ex = v - binFloor[i]; if (ex > pkEx){ pkEx = ex; pk = i; pkDb = v; } }
+  band.sort((a,b)=>a-b);
+  const narrow = pkDb - Math.max(fbuf[pk-4] ?? -160, fbuf[pk+4] ?? -160) >= 8, loud = pkDb > -100, calm = voice - voiceFloor < 8;
+  pkStable = (Math.abs(pk - pkPrev) <= 2 && narrow && loud) ? pkStable + 1 : 0; pkPrev = pk;
+  const cand = narrow && loud && calm && pkDb - band[band.length>>1] >= 10;
+  if (!cand || aSteps < 30) for (let i=lo;i<=hi;i++){ const v = isFinite(fbuf[i]) ? fbuf[i] : -160; binFloor[i] += (v - binFloor[i])*.02; }
+  aSteps++;
+  // first 3 seconds: learn this room's usual sound quickly
+  voiceFloor += (voice - voiceFloor)*(aSteps < 30 ? .2 : voice - voiceFloor < 4 ? .02 : .002);
+  const on = aSteps >= 30 && cand && pkStable >= 5 && pkEx/3 > sensK()*1.4;
+  aHold = on ? aHold + 1 : Math.max(0, aHold - 1);
+  SIG.audio = aHold >= 4 ? Math.min(1, pkEx/30) : 0;
+}
+
+// magnetic field: field strength where the phone offers it; otherwise compass heading that moves
+// while the gyroscope says the phone did not turn
+let magBase = null, magDev = 0, magFloor = 1, headPrev = null, mHold = 0;
+function startMag(){
+  try{ if ('Magnetometer' in window){ const ms = new Magnetometer({frequency:10});
+    ms.addEventListener('reading', () => { const b = Math.hypot(ms.x, ms.y, ms.z); SIG.magMode = 'field';
+      if (magBase == null) magBase = b; if (shake < .5){ magDev = Math.abs(b - magBase); if (magDev < magFloor*2) magBase += (b - magBase)*.01; } });
+    ms.addEventListener('error', () => {}); ms.start(); } }catch(e){}
+  const onOri = e => {
+    if (SIG.magMode === 'field') return;
+    let h = null; if (typeof e.webkitCompassHeading === 'number') h = e.webkitCompassHeading; else if (e.absolute && e.alpha != null) h = 360 - e.alpha;
+    if (h == null) return; if (SIG.magMode === 'none'){ SIG.magMode = 'heading'; setPill(); }
+    if (headPrev != null){ let dh = Math.abs(h - headPrev); if (dh > 180) dh = 360 - dh; magDev = (rotNow < 2 && shake < .6) ? magDev*.85 + dh*1.5 : magDev*.5; }
+    headPrev = h; };
+  addEventListener('deviceorientationabsolute', onOri); addEventListener('deviceorientation', onOri);
+}
+function magStep(){
+  if (SIG.magMode === 'none' || shake > 1){ SIG.mag = 0; mHold = 0; return; }
+  const r = magDev/magFloor; if (r < 1.3) magFloor += (Math.max(SIG.magMode === 'field' ? 1 : .6, magDev) - magFloor)*.02;
+  const on = magDev > (SIG.magMode === 'field' ? 4 : 3) && r > sensK()*1.3;
+  mHold = on ? mHold + 1 : Math.max(0, mHold - 1);
+  SIG.mag = mHold >= 6 ? Math.min(1, r/(sensK()*3)) : 0;
+}
+setInterval(() => { audioStep(); magStep(); }, 100);
+
+// drawing: changed pixels as fine dots, ultrasound as a thin wave, magnetic field as thin side arcs
+function drawSignals(c, w, h, sc, mir, now){
+  for (const e of SIG.motion){
+    const a = Math.max(0, 1 - (now - e.seen)/1200);
+    c.fillStyle = `rgba(196,170,255,${(.85*a).toFixed(3)})`;
+    for (const p of e.pts){ const r = (1 + p[2]*1.6)*sc; c.fillRect((mir ? 1 - p[0] : p[0])*w - r/2, p[1]*h - r/2, r, r); }
+  }
+  if (SIG.audio){
+    c.strokeStyle = `rgba(255,150,190,${(.45 + .5*SIG.audio).toFixed(3)})`; c.lineWidth = 1.5*sc; c.beginPath();
+    for (let x=0; x<=w; x+=4*sc){ const y = h*.16 + Math.sin(x/(7*sc) + now/90)*(3 + 9*SIG.audio)*sc*Math.sin(Math.PI*x/w); x ? c.lineTo(x, y) : c.moveTo(x, y); }
+    c.stroke();
+  }
+  if (SIG.mag){
+    c.strokeStyle = `rgba(120,215,255,${(.4 + .5*SIG.mag).toFixed(3)})`; c.lineWidth = 1.3*sc;
+    for (let i=1; i<=3; i++){ const r = h*(.12 + .07*i), wob = Math.sin(now/300 + i)*6*sc*SIG.mag;
+      c.beginPath(); c.ellipse(-r*.35 + wob, h*.5, r*.5, r, 0, -Math.PI/2, Math.PI/2); c.stroke();
+      c.beginPath(); c.ellipse(w + r*.35 - wob, h*.5, r*.5, r, 0, Math.PI/2, Math.PI*1.5); c.stroke(); }
+  }
+}
+
 // ---------------- status ----------------
 setInterval(() => {
   if (!stream) return;
@@ -473,8 +647,13 @@ setInterval(() => {
   const order = ['얼굴','몸통','팔','다리'];
   let html;
   if (aiState !== '작동 중') html = '관측 준비 중…';
-  else if (shown.length) html = `<b>사람 형체${shown.length > 1 ? ' ' + shown.length + '명' : ''}</b> ${order.filter(p => parts.includes(p)).join(' · ')}<small>형체를 탭하면 기록에 저장돼요</small>`;
-  else html = '관측 중… <b>사람 형체 없음</b>';
+  else {
+    const sig = [SIG.motion.length ? '미세 움직임' : '', SIG.audio ? '초음파' : '', SIG.mag ? '자기장 변화' : ''].filter(Boolean);
+    const lines = [];
+    if (shown.length) lines.push(`<b>사람 형체${shown.length > 1 ? ' ' + shown.length + '명' : ''}</b> ${order.filter(p => parts.includes(p)).join(' · ')}`);
+    if (sig.length) lines.push(`<b style="color:#d6c6ff">${sig.join(' · ')}</b>`);
+    html = lines.length ? lines.join('<br>') + (shown.length || SIG.motion.length ? '<small>잡힌 곳을 탭하면 기록에 저장돼요</small>' : '') : '관측 중… <b>감지된 것 없음</b>';
+  }
   $('status').innerHTML = html;
   const hasFace = shown.some(e => e.face);
   $('shotBtn').classList.toggle('off', !hasFace);
@@ -499,13 +678,17 @@ let tt; function toast(a, b){ const el = $('toast'); el.innerHTML = esc(a) + (b 
 function flash(){ $('flash').style.opacity = .6; setTimeout(() => $('flash').style.opacity = 0, 80); }
 view.addEventListener('pointerdown', ev => {
   const x = ev.clientX/W, y = ev.clientY/H, px = mirrored() ? 1 - x : x;
-  const e = people.find(p => { if (!p.shown) return false; const b = pad(p.box, .05); return px>b[0] && px<b[2] && y>b[1] && y<b[3]; });
-  if (!e) return;
+  let e = people.find(p => { if (!p.shown) return false; const b = pad(p.box, .05); return px>b[0] && px<b[2] && y>b[1] && y<b[3]; });
+  if (!e){
+    const mo = SIG.motion.find(m => { const b = pad(m.box, .06); return px>b[0] && px<b[2] && y>b[1] && y<b[3]; });
+    if (!mo) return;
+    e = { box: mo.box, parts: ['미세 움직임'], sig: '미세 움직임' };
+  }
   const b = pad(e.box, .06), bx0 = Math.max(0, (mirrored() ? 1 - b[2] : b[0]))*W, by0 = Math.max(0, b[1])*H;
   const bw = Math.min(W - bx0, (b[2]-b[0])*W), bh = Math.min(H - by0, (b[3]-b[1])*H);
   const t = document.createElement('canvas'), s = 160 / Math.max(bw, bh); t.width = Math.max(40, bw*s); t.height = Math.max(40, bh*s);
   t.getContext('2d').drawImage(view, bx0*DPR, by0*DPR, bw*DPR, bh*DPR, 0, 0, t.width, t.height);
-  log.unshift({ type:'human', sig:'사람 형체', form: e.parts.join(' · '), at: new Date().toISOString(), img: t.toDataURL('image/jpeg', .75) });
+  log.unshift({ type: e.sig ? 'signal' : 'human', sig: e.sig || '사람 형체', form: e.sig ? '' : e.parts.join(' · '), at: new Date().toISOString(), img: t.toDataURL('image/jpeg', .75) });
   saveLog(); flash(); toast('기록에 저장했어요', e.parts.join(' · '));
 });
 
@@ -538,6 +721,7 @@ $('shotBtn').onclick = () => {
   x.save(); if (mir){ x.translate(PW, 0); x.scale(-1, 1); } x.drawImage(vid, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, PW, PH); x.restore();
   x.putImageData(enhance(x.getImageData(0, 0, PW, PH)), 0, 0);
   const clean = document.createElement('canvas'); clean.width = PW; clean.height = PH; clean.getContext('2d').drawImage(c, 0, 0);
+  drawSignals(x, PW, PH, PW/W, mir, performance.now());
   for (const e of P){ x.globalAlpha = .85; if (e.k) drawSkeleton(x, e.k, PW, PH, PW/W, mir); if (e.face) drawFace(x, e.face, PW, PH, PW/W, mir); x.globalAlpha = 1; }
   const f = P[0] && P[0].face;
   if (f){
@@ -564,10 +748,12 @@ $('photoClose').onclick = () => $('photoOv').classList.add('hidden');
 // ---------------- start / camera switch ----------------
 $('startBtn').onclick = async () => {
   $('err').textContent = '';
+  // iPhone asks for motion / compass access; it must be asked right at the tap
+  for (const E of [window.DeviceMotionEvent, window.DeviceOrientationEvent]) try{ if (E && E.requestPermission) E.requestPermission().catch(()=>{}); }catch(e){}
   try{ await openCamera(); }
   catch(e){ $('err').textContent = '카메라를 열 수 없어요. 권한을 허용했는지, https 주소로 열었는지 확인해 주세요.'; return; }
   $('intro').classList.add('hidden');
-  keepAwake(); startAI();
+  keepAwake(); startAI(); startMic(); startMag();
 };
 $('camBtn').onclick = async () => {
   if (!stream) return;
@@ -576,7 +762,7 @@ $('camBtn').onclick = async () => {
   catch(e){ facing = prev; toast('카메라를 바꿀 수 없어요'); openCamera().catch(()=>{}); }
 };
 
-window.__obs = { photo: () => $('shotBtn').onclick(), state: () => ({ cache: aiCache, ai: aiState, err: aiErr, ms: Math.round(hMs), lock: orient.locked, people: people.map(e => ({hits:e.hits, parts:e.parts.join('·'), face:!!e.face, k:!!e.k})) }) };
+window.__obs = { photo: () => $('shotBtn').onclick(), state: () => ({ cache: aiCache, ai: aiState, err: aiErr, ms: Math.round(hMs), lock: orient.locked, sig: { motion: SIG.motion.length, audio: SIG.audio, mag: SIG.mag, mic: SIG.mic, magMode: SIG.magMode }, people: people.map(e => ({hits:e.hits, parts:e.parts.join('·'), face:!!e.face, k:!!e.k})) }) };
 }
 </script>
 </body>
