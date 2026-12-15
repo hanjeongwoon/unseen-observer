@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>틈새 관측기</title>
+<style>
+  :root{--ink:#e9f2ff;--dim:#9fb0c8;--acc:#7ef0d0;--panel:rgba(8,14,24,.78)}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;overflow:hidden;background:#04070c;color:var(--ink);
+    font-family:"Pretendard","Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",system-ui,sans-serif;
+    user-select:none;-webkit-user-select:none;touch-action:none}
+  video{position:fixed;opacity:0;pointer-events:none;width:2px;height:2px}
+  #view{position:fixed;inset:0;width:100%;height:100%;display:block}
+  .top{position:fixed;left:0;right:0;top:0;padding:calc(10px + env(safe-area-inset-top)) 12px 0;
+    display:flex;justify-content:space-between;align-items:flex-start;gap:8px;pointer-events:none}
+  .status{background:var(--panel);border:1px solid rgba(126,240,208,.25);border-radius:14px;padding:8px 12px;
+    font-size:13px;line-height:1.45;max-width:70vw;backdrop-filter:blur(6px)}
+  .status b{color:var(--acc)}
+  .meters{background:var(--panel);border-radius:14px;padding:8px 10px;font-size:11px;color:var(--dim);
+    display:grid;grid-template-columns:auto 64px;gap:3px 8px;align-items:center}
+  .bar{height:6px;border-radius:3px;background:rgba(255,255,255,.1);overflow:hidden}
+  .bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .15s}
+  .bottom{position:fixed;left:0;right:0;bottom:0;padding:0 12px calc(14px + env(safe-area-inset-bottom));
+    display:flex;justify-content:space-between;align-items:center;gap:8px}
+  button{font:inherit;border:0;border-radius:14px;padding:11px 14px;font-weight:700;font-size:14px;cursor:pointer;
+    color:var(--ink);background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.16);backdrop-filter:blur(6px)}
+  button.on{background:var(--acc);color:#04201a;border-color:var(--acc)}
+  button.main{background:var(--acc);color:#04201a;font-size:17px;padding:14px 26px}
+  .sens{display:flex;flex-direction:column;align-items:center;font-size:11px;color:var(--dim);background:var(--panel);
+    padding:6px 10px;border-radius:14px}
+  .sens input{width:110px;accent-color:var(--acc)}
+  .overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;z-index:10;
+    background:radial-gradient(ellipse at center,rgba(10,24,32,.9),rgba(2,4,8,.97));overflow:auto}
+  .card{max-width:460px;margin:20px;padding:26px 24px;border-radius:22px;background:rgba(12,22,34,.92);
+    border:1px solid rgba(126,240,208,.22);line-height:1.6}
+  .card h1{margin:0;font-size:30px;color:var(--acc);letter-spacing:.04em;text-align:center;text-shadow:0 0 22px rgba(126,240,208,.45)}
+  .card .sub{text-align:center;color:var(--dim);font-size:13px;margin:2px 0 14px}
+  .card p,.card li{font-size:14px;color:#cfdbea}
+  .card ul{padding-left:18px;margin:8px 0}
+  .note{background:rgba(126,240,208,.08);border-left:3px solid var(--acc);padding:10px 12px;border-radius:8px;font-size:13px!important}
+  .center{text-align:center;margin-top:16px}
+  .toast{position:fixed;left:50%;top:40%;transform:translate(-50%,-50%) scale(.9);background:rgba(4,30,24,.92);
+    border:1px solid var(--acc);color:var(--acc);padding:12px 18px;border-radius:16px;font-weight:700;opacity:0;
+    transition:all .25s;pointer-events:none;text-align:center;z-index:5}
+  .toast.on{opacity:1;transform:translate(-50%,-50%) scale(1)}
+  .toast small{display:block;color:#bfe;font-weight:400;font-size:12px;margin-top:2px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px;margin-top:12px}
+  .item{background:rgba(255,255,255,.05);border-radius:12px;padding:8px;font-size:12px;color:#cfdbea;line-height:1.4}
+  .item img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;display:block;margin-bottom:6px;background:#000}
+  .item b{font-size:13px}
+  .hidden{display:none!important}
+  .flash{position:fixed;inset:0;background:#dffff6;opacity:0;pointer-events:none;transition:opacity .35s;z-index:4}
+</style>
+</head>
+<body>
+<video id="vid" playsinline muted autoplay></video>
+<canvas id="view"></canvas>
+<div class="flash" id="flash"></div>
+
+<div class="top">
+  <div class="status" id="status">관측 준비 중…</div>
+  <div class="meters">
+    <span>미동</span><div class="bar"><i id="mMotion"></i></div>
+    <span>빛</span><div class="bar"><i id="mLight"></i></div>
+    <span>색</span><div class="bar"><i id="mColor"></i></div>
+    <span>초음파</span><div class="bar"><i id="mAudio"></i></div>
+    <span>진동</span><div class="bar"><i id="mVib"></i></div>
+    <span>자기장</span><div class="bar"><i id="mMag"></i></div>
+  </div>
+</div>
+
+<div class="bottom">
+  <button id="evBtn">근거 보기</button>
+  <div class="sens">감도<input type="range" id="sens" min="0" max="100" value="50"></div>
+  <button id="colBtn">도감 <span id="colCount">0</span></button>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<div class="overlay" id="intro">
+  <div class="card">
+    <h1>틈새 관측기</h1>
+    <div class="sub">눈이 놓치는 틈새의 존재를 붙잡는 관측 장치</div>
+    <p class="note"><b>정직하게 말씀드리면</b>, 이 앱은 유령이나 영혼을 찾지 못해요. 그런 걸 감지하는 AI는 없습니다. 대신 카메라와 마이크가 <b>실제로 측정한</b>, 사람이 알아채기 어려운 미세 신호만 골라 ‘존재’ 모습으로 보여줍니다. 신호가 없으면 아무것도 나타나지 않아요. 무작위로 지어내는 존재는 하나도 없습니다.</p>
+    <ul>
+      <li><b>떨림이</b> 눈에 안 띄는 아주 작은 움직임 (바람에 떠는 잎, 커튼, 숨결)</li>
+      <li><b>깜빡이</b> 눈이 못 느끼는 밝기 변화 (조명 떨림, 그림자 흐름)</li>
+      <li><b>물듦이</b> 밝기는 그대로인데 색만 바뀌는 변화</li>
+      <li><b>그늘이</b> 어둠 속에서 일어난 변화 (증폭해야 보이는 것)</li>
+      <li><b>고음이</b> 사람 귀에 거의 안 들리는 18~22kHz 초음파 (마이크로 듣기만 하고 소리는 내지 않아요)</li>
+      <li><b>붉은눈</b> 눈엔 안 보이고 카메라엔 찍히는 근적외선 깜빡임 (리모컨 신호, 보안카메라 적외선 조명 등)</li>
+      <li><b>울림이</b> 몸으로는 못 느끼는 미세 진동 (가속도·자이로 센서)</li>
+      <li><b>자기이</b> 주변 자기장의 이상 변화: 자석, 전선, 전자기기, 금속 (자기 센서)</li>
+    </ul>
+    <p style="font-size:13px;color:var(--dim)">휴대폰을 벽이나 책상에 기대 고정해 두면 잘 잡혀요. 크게 움직이는 것(걸어가는 사람 등)은 이미 눈에 보이니 무시합니다. 나타난 존재를 탭하면 포획되어 측정값과 함께 도감에 남아요. 영상은 기기 밖으로 전송되지 않습니다.</p>
+    <div class="center"><button class="main" id="startBtn">관측 시작</button></div>
+    <p id="err" style="color:#ff9a8a;text-align:center;font-size:13px"></p>
+  </div>
+</div>
+
+<div class="overlay hidden" id="colOv">
+  <div class="card" style="max-width:640px;width:100%">
+    <h1 style="font-size:24px">관측 도감</h1>
+    <div class="sub">모든 기록에는 실제 측정값이 함께 저장돼요</div>
+    <div class="grid" id="colGrid"></div>
+    <div class="center"><button id="colClose">닫기</button> <button id="colClear">기록 지우기</button></div>
+  </div>
+</div>
+
+<script>
+(() => {
+'use strict';
+const $ = id => document.getElementById(id);
+const vid = $('vid'), view = $('view'), vctx = view.getContext('2d');
+const proc = document.createElement('canvas'), pctx = proc.getContext('2d', {willReadFrequently:true});
+
+// ---------- types (each maps to one measured signal) ----------
+const TYPES = {
+  motion: {name:'떨림이', sig:'미세 움직임', col:[126,240,208]},
+  light:  {name:'깜빡이', sig:'미세 밝기 변화', col:[255,214,110]},
+  color:  {name:'물듦이', sig:'색상만 변화', col:[214,140,255]},
+  shadow: {name:'그늘이', sig:'어둠 속 변화', col:[120,150,255]},
+  audio:  {name:'고음이', sig:'초음파 18~22kHz', col:[255,140,170]},
+  nir:    {name:'붉은눈', sig:'근적외선 의심 섬광', col:[255,90,140]},
+  vib:    {name:'울림이', sig:'몸으로 못 느끼는 진동', col:[255,170,90]},
+  mag:    {name:'자기이', sig:'자기장 이상', col:[110,220,255]},
+};
+
+// ---------- processing layout ----------
+const CELL = 8; let PW = 96, PH = 128, GX, GY;
+let cellLum, nirTog, nirPrev, bgL, prevL, actE, floorA, bgA, bgB, floorS, floorM, floorC, score, cellType, cellVal;
+let W, H, DPR, crop = {sx:0,sy:0,sw:1,sh:1};
+let frames = 0, warm = 0;
+function setup(){
+  DPR = Math.min(2, devicePixelRatio||1); W = innerWidth; H = innerHeight;
+  view.width = W*DPR; view.height = H*DPR;
+  const vw = vid.videoWidth||640, vh = vid.videoHeight||480;
+  const sa = W/H, va = vw/vh;
+  if (va > sa){ crop.sh = vh; crop.sw = vh*sa; crop.sx = (vw-crop.sw)/2; crop.sy = 0; }
+  else { crop.sw = vw; crop.sh = vw/sa; crop.sx = 0; crop.sy = (vh-crop.sh)/2; }
+  if (sa >= 1){ PW = 128; PH = Math.round(128/sa/CELL)*CELL; } else { PH = 128; PW = Math.round(128*sa/CELL)*CELL; }
+  proc.width = PW; proc.height = PH; GX = PW/CELL; GY = PH/CELL;
+  const N = PW*PH, G = GX*GY;
+  bgL = null; prevL = null; actE = new Float32Array(G); floorA = new Float32Array(G).fill(1); bgA = new Float32Array(N); bgB = new Float32Array(N);
+  floorS = new Float32Array(G).fill(2); floorM = new Float32Array(G).fill(1.5); floorC = new Float32Array(G).fill(1.5);
+  score = new Float32Array(G); cellLum = new Float32Array(G); nirTog = new Float32Array(G); nirPrev = new Uint8Array(G); cellType = new Array(G).fill(null); cellVal = new Float32Array(G);
+  warm = 0;
+}
+addEventListener('resize', () => { if (stream) setup(); });
+
+// ---------- motion sensors: stillness + micro-vibration ----------
+let shake = 0, motionOK = false, rotNow = 0;
+let vibRms = 0, vibFloor = 0.02, lastAcc = null;
+addEventListener('devicemotion', e => {
+  const a = e.acceleration, ag = e.accelerationIncludingGravity, r = e.rotationRate;
+  let m = 0; motionOK = true;
+  let ax, ay, az;
+  if (a && a.x != null){ ax=a.x; ay=a.y; az=a.z; } else if (ag && ag.x != null){ ax=ag.x; ay=ag.y; az=ag.z; }
+  if (ax != null){
+    // high-pass: change between samples isolates vibration from gravity / slow tilt
+    if (lastAcc){ const d = Math.hypot(ax-lastAcc[0], ay-lastAcc[1], az-lastAcc[2]); vibRms = vibRms*.9 + d*d*.1; }
+    lastAcc = [ax,ay,az];
+    if (a && a.x != null) m = Math.max(m, Math.hypot(ax,ay,az)/0.6);
+  }
+  if (r && r.alpha != null){ rotNow = Math.hypot(r.alpha,r.beta,r.gamma); m = Math.max(m, rotNow/12); }
+  shake = Math.max(shake*0.9, m);
+});
+
+// ---------- magnetic field ----------
+// 1) Magnetometer (Generic Sensor API, some Android Chrome): direct field strength in µT.
+// 2) Otherwise: compass heading that changes while the gyroscope says the phone did not turn = field disturbance.
+let magMode = 'none', magDev = 0, magFloor = 1, magBase = null, magVal = 0;
+let headPrev = null, headDrift = 0;
+function startMag(){
+  try{
+    if ('Magnetometer' in window){
+      const ms = new Magnetometer({frequency:20});
+      ms.addEventListener('reading', () => {
+        const b = Math.hypot(ms.x, ms.y, ms.z); magMode = 'field';
+        if (magBase == null) magBase = b;
+        if (shake < .5) { magDev = Math.abs(b - magBase); if (magDev < magFloor*2) magBase += (b - magBase)*.01; }
+        magVal = b;
+      });
+      ms.addEventListener('error', () => {}); ms.start();
+    }
+  }catch(e){}
+  const onOri = e => {
+    if (magMode === 'field') return;
+    let h = null;
+    if (typeof e.webkitCompassHeading === 'number') h = e.webkitCompassHeading;
+    else if (e.absolute && e.alpha != null) h = 360 - e.alpha;
+    if (h == null) return;
+    magMode = 'heading';
+    if (headPrev != null){
+      let dh = Math.abs(h - headPrev); if (dh > 180) dh = 360 - dh;
+      // only count heading change the gyro did not see
+      if (rotNow < 2 && shake < .6) headDrift = headDrift*.85 + dh*.15*10; else headDrift *= .5;
+      magDev = headDrift;
+    }
+    headPrev = h;
+  };
+  addEventListener('deviceorientationabsolute', onOri);
+  addEventListener('deviceorientation', onOri);
+}
+
+// ---------- audio (high-frequency band) ----------
+let analyser = null, fbuf = null, sampleRate = 48000;
+async function startAudio(){
+  try{
+    const s = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    const ac = new (window.AudioContext||window.webkitAudioContext)(); sampleRate = ac.sampleRate;
+    analyser = ac.createAnalyser(); analyser.fftSize = 2048; analyser.smoothingTimeConstant = .5;
+    ac.createMediaStreamSource(s).connect(analyser); fbuf = new Float32Array(analyser.frequencyBinCount);
+  }catch(e){ analyser = null; }
+}
+// Robust near-ultrasound detector: narrow, sustained peak in 18–22 kHz,
+// well above that band's learned noise, while speech/clatter bands are calm.
+let binFloor = null, voiceFloor = null, peakBinPrev = -1, peakStable = 0, audioInfo = null;
+function audioStep(){
+  audioInfo = null;
+  if (!analyser) return 0;
+  analyser.getFloatFrequencyData(fbuf);
+  const binHz = sampleRate/analyser.fftSize, nyq = sampleRate/2;
+  const lo = Math.ceil(18000/binHz), hi = Math.floor(Math.min(22000, nyq-300)/binHz);
+  if (hi - lo < 8) return 0;
+  if (!binFloor){ binFloor = Float32Array.from(fbuf); }
+  // speech / everyday-noise band level (2–16 kHz), mean dB
+  let vs=0, vn=0; for (let i=Math.ceil(2000/binHz); i<Math.floor(16000/binHz); i++){ if (isFinite(fbuf[i])){ vs+=fbuf[i]; vn++; } }
+  const voice = vn ? vs/vn : -140;
+  if (voiceFloor == null) voiceFloor = voice;
+  const voiceJump = voice - voiceFloor;
+  // band stats
+  const band = []; let pk=-1, pkDb=-Infinity, pkEx=-Infinity;
+  for (let i=lo;i<=hi;i++){ const d = isFinite(fbuf[i]) ? fbuf[i] : -160; band.push(d); const ex = d - binFloor[i]; if (ex > pkEx){ pkEx = ex; pk = i; pkDb = d; } }
+  const sorted = band.slice().sort((a,b)=>a-b), med = sorted[sorted.length>>1];
+  const prominence = pkDb - med;                       // how far the peak sticks out of its own band
+  const side = Math.max(fbuf[pk-4]??-160, fbuf[pk+4]??-160);
+  const narrow = pkDb - side >= 8;                      // a tone, not a broadband hiss
+  const loud = pkDb > -100;
+  const calmVoice = voiceJump < 8;                      // speech/clatter not spiking right now
+  peakStable = (Math.abs(pk - peakBinPrev) <= 2 && narrow && loud) ? peakStable + 1 : 0;
+  peakBinPrev = pk;
+  const candidate = narrow && loud && calmVoice && prominence >= 10;
+  // learn floors only when nothing is going on
+  if (!candidate){ for (let i=lo;i<=hi;i++){ const d=isFinite(fbuf[i])?fbuf[i]:-160; binFloor[i] += (d - binFloor[i])*.02; } }
+  if (voiceJump < 4) voiceFloor += (voice - voiceFloor)*.02; else voiceFloor += (voice - voiceFloor)*.002;
+  audioInfo = { f: pk*binHz, ex: pkEx, prom: prominence, stable: peakStable/15, calmVoice, voiceJump };
+  if (!candidate || peakStable < 8) return candidate ? Math.min(pkEx/3, 0.9*sensK()*1.4) : 0;   // meter only, no entity yet
+  return pkEx/3;   // dB above learned floor, scaled to the shared threshold
+}
+
+// ---------- vision step ----------
+const sensK = () => 4.2 - (+$('sens').value)/100*2.6;   // threshold multiplier 4.2 .. 1.6
+let lastMeters = {motion:0,light:0,color:0};
+let suppressed = '';
+function visionStep(){
+  pctx.drawImage(vid, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, PW, PH);
+  const d = pctx.getImageData(0,0,PW,PH).data;
+  const N = PW*PH;
+  const L = new Float32Array(N), A = new Float32Array(N), B = new Float32Array(N);
+  for (let i=0,j=0;i<N;i++,j+=4){ const r=d[j],g=d[j+1],b=d[j+2]; L[i]=.299*r+.587*g+.114*b; A[i]=r-g; B[i]=b-(r+g)/2; }
+  if (!bgL){ bgL = L.slice(); prevL = L.slice(); bgA.set(A); bgB.set(B); return; }
+  warm++;
+  const G = GX*GY, n = CELL*CELL, K = sensK();
+  // near-IR flashes: tiny, very bright, flickering spots that are not green/yellow tinted
+  const hot = new Uint8Array(G); let hotCells = 0;
+  for (let gy=0; gy<GY; gy++) for (let gx=0; gx<GX; gx++){
+    let h=0; for (let y=0;y<CELL;y++){ let i=(gy*CELL+y)*PW + gx*CELL; for (let x=0;x<CELL;x++,i++){ if (L[i]>200 && L[i]-bgL[i]>50 && A[i]>-20 && B[i]>-25) h++; } }
+    const g=gy*GX+gx; if (h>=1 && h<=CELL*CELL*.6){ hot[g]=1; hotCells++; }
+    if (hot[g] !== nirPrev[g]) nirTog[g] += 1; nirTog[g] *= .93; nirPrev[g] = hot[g];
+  }
+  const s = new Float32Array(G), m = new Float32Array(G), c = new Float32Array(G), lum = new Float32Array(G), big = new Uint8Array(G);
+  let globalShift = 0;
+  for (let gy=0; gy<GY; gy++) for (let gx=0; gx<GX; gx++){
+    let sd=0, sa=0, cd=0, lm=0, fd=0, fa=0;
+    for (let y=0;y<CELL;y++){ let i=(gy*CELL+y)*PW + gx*CELL;
+      for (let x=0;x<CELL;x++,i++){ const dl=L[i]-bgL[i]; const df=L[i]-prevL[i]; fd+=df; fa+=Math.abs(df); sd+=dl; sa+=Math.abs(dl); cd+=Math.abs(A[i]-bgA[i])+Math.abs(B[i]-bgB[i]); lm+=L[i]; } }
+    const g = gy*GX+gx, mean = sd/n, absm = sa/n;
+    m[g] = Math.abs(mean); s[g] = Math.max(0, absm - Math.abs(mean)); c[g] = cd/n; lum[g] = lm/n;
+    big[g] = absm > 22 ? 1 : 0;
+    actE[g] = actE[g]*.8 + Math.max(0, fa/n - Math.abs(fd/n))*.2;  // sustained frame-to-frame jitter   // plainly visible change: not "invisible"
+    globalShift += mean;
+  }
+  globalShift /= G;
+  // camera auto-exposure / whole-frame jumps and handheld shake are not detections
+  let active = 0;
+  for (let g=0; g<G; g++) if (s[g] > floorS[g]*K || m[g] > floorM[g]*K) active++;
+  suppressed = '';
+  if (shake > 1) suppressed = '기기가 움직이고 있어요. 어딘가에 기대 고정해 주세요.';
+  else if (active > G*0.35 || Math.abs(globalShift) > 6) suppressed = '화면 전체가 변했어요 (초점·노출 조정). 안정될 때까지 기다리는 중…';
+  else if (warm < 30) suppressed = '배경을 학습하는 중… 잠시 그대로 두세요.';
+
+  let maxM=0, maxL=0, maxC=0;
+  for (let g=0; g<G; g++){
+    const rs = Math.max(s[g]/floorS[g], actE[g]/floorA[g]), rm = m[g]/floorM[g], rc = c[g]/floorC[g];
+    // chroma counts only if luma barely moved
+    const rcPure = (m[g] < floorM[g]*1.5 && s[g] < floorS[g]*1.5) ? rc : 0;
+    let t = null, v = 0;
+    cellLum[g] = lum[g];
+    if (!suppressed && hotCells <= 6 && nirTog[g] >= 1.5){ t = 'nir'; v = nirTog[g]*1.5; }
+    else if (!suppressed && !big[g]){
+      if (rs > K && rs >= rm && rs >= rcPure){ t = lum[g] < 45 ? 'shadow' : 'motion'; v = rs; }
+      else if (rm > K && rm >= rcPure){ t = lum[g] < 45 ? 'shadow' : 'light'; v = rm; }
+      else if (rcPure > K*1.15){ t = 'color'; v = rcPure; }
+    }
+    if (t){ score[g] = Math.min(score[g] + 1, 12); cellType[g] = t; cellVal[g] = Math.max(cellVal[g]*.8, v); }
+    else { score[g] = Math.max(0, score[g] - 0.6); if (score[g] === 0) cellType[g] = null; }
+    // learn noise floor only from quiet cells
+    if (!t && !big[g] && score[g] === 0 && rs < 1.3 && rm < 1.3){ floorS[g] += (Math.max(.6, s[g]) - floorS[g])*.03; floorA[g] += (Math.max(.3, actE[g]) - floorA[g])*.03; floorM[g] += (Math.max(.4, m[g]) - floorM[g])*.03; floorC[g] += (Math.max(.6, c[g]) - floorC[g])*.03; }
+    if (!suppressed && !big[g]){ maxM = Math.max(maxM, rs); maxL = Math.max(maxL, rm); maxC = Math.max(maxC, rcPure); }
+  }
+  prevL = L;
+  lastMeters = {motion:maxM/K, light:maxL/K, color:maxC/K};
+  // background update: slow so slow changes accumulate; fast where change is big
+  for (let gy=0; gy<GY; gy++) for (let gx=0; gx<GX; gx++){
+    const g = gy*GX+gx; const a = suppressed ? .5 : cellType[g]==='nir' ? .01 : big[g] ? .25 : score[g] > 0 ? .02 : .06;
+    for (let y=0;y<CELL;y++){ let i=(gy*CELL+y)*PW + gx*CELL;
+      for (let x=0;x<CELL;x++,i++){ bgL[i]+=(L[i]-bgL[i])*a; bgA[i]+=(A[i]-bgA[i])*a; bgB[i]+=(B[i]-bgB[i])*a; } }
+  }
+  if (suppressed) { score.fill(0); cellType.fill(null); }
+  clusters();
+}
+
+// ---------- clustering cells into entities ----------
+const ents = []; let entSeq = 1;
+const PERSIST = 4; // a cell must stay active for several frames
+function clusters(){
+  const G = GX*GY, seen = new Uint8Array(G), found = [];
+  for (let g=0; g<G; g++){
+    if (seen[g] || score[g] < PERSIST || !cellType[g]) continue;
+    const stack=[g]; seen[g]=1; const cells=[];
+    while (stack.length){ const k=stack.pop(); cells.push(k); const x=k%GX, y=(k/GX)|0;
+      for (const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1],[1,1],[-1,-1],[1,-1],[-1,1]]){
+        const nx=x+dx, ny=y+dy; if(nx<0||ny<0||nx>=GX||ny>=GY) continue; const nk=ny*GX+nx;
+        if(!seen[nk] && score[nk]>=PERSIST && cellType[nk]){ seen[nk]=1; stack.push(nk); } } }
+    if (cells.length > G*0.3) continue;
+    const votes = {}; let lsum=0, cx=0, cy=0, val=0, x0=1e9,x1=-1,y0=1e9,y1=-1;
+    for (const k of cells){ const x=k%GX, y=(k/GX)|0; cx+=x; cy+=y; lsum+=cellLum[k]; val=Math.max(val,cellVal[k]); votes[cellType[k]]=(votes[cellType[k]]||0)+1;
+      x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y); }
+    const type = Object.keys(votes).sort((a,b)=>votes[b]-votes[a])[0];
+    found.push({type, cx:(cx/cells.length+.5)/GX, cy:(cy/cells.length+.5)/GY, val, size:cells.length,
+      w:(x1-x0+1)/GX, h:(y1-y0+1)/GY, cells,
+      reason: type==='nir' ? `작고 아주 밝은 점이 깜빡임 · 깜빡임 지수 ${val.toFixed(1)} · 화면 ${cells.length}칸 (보통 조명일 수도 있어요)`
+        : `화면 ${cells.length}칸 · 카메라 잡음 대비 ×${val.toFixed(1)} · 평균 밝기 ${(lsum/cells.length).toFixed(0)}/255`});
+  }
+  const now = performance.now();
+  for (const e of ents) e.matched = false;
+  for (const f of found){
+    let bestE=null, bd=.12;
+    for (const e of ents){ if (e.matched || ['audio','vib','mag'].includes(e.type)) continue; const dd=Math.hypot(e.cx-f.cx,e.cy-f.cy); if (dd<bd){bd=dd;bestE=e;} }
+    if (bestE){ Object.assign(bestE,{cx:bestE.cx*.7+f.cx*.3, cy:bestE.cy*.7+f.cy*.3, w:f.w, h:f.h, val:Math.max(f.val,bestE.val*.95), size:f.size, cells:f.cells, reason:f.reason, seen:now, matched:true});
+      if (bestE.type!==f.type && f.size>=bestE.size) bestE.type=f.type; }
+    else ents.push({id:entSeq++, ...f, born:now, seen:now, matched:true, peak:f.val});
+  }
+  for (const e of ents) if (e.matched) e.peak = Math.max(e.peak||0, e.val);
+}
+const holds = {};
+function sensorEntity(type, ratio, K, pos, reason){
+  const now = performance.now();
+  const on = ratio > K;
+  holds[type] = on ? (holds[type]||0) + 1 : Math.max(0, (holds[type]||0) - 1);
+  let e = ents.find(e=>e.type===type);
+  if (holds[type] >= 6){
+    if (!e){ e = {id:entSeq++, type, cx:pos[0], cy:pos[1], w:.25, h:.15, val:ratio, peak:ratio, size:1, born:now, seen:now}; ents.push(e); }
+    e.seen = now; e.val = ratio; e.peak = Math.max(e.peak, ratio); e.reason = reason;
+  }
+  return ratio / K;
+}
+function sensorsStep(){
+  const K = sensK();
+  const out = {};
+  const ar = audioStep(), ai = audioInfo;
+  out.audio = analyser ? sensorEntity('audio', ar, K*1.4, [.5,.24],
+    ai ? `${(ai.f/1000).toFixed(1)}kHz 좁은 피크 · 평소보다 +${ai.ex.toFixed(0)}dB · ${ai.stable.toFixed(1)}초 지속 · 말소리 대역 ${ai.calmVoice?'조용함':'시끄러움'}` : '') : 0;
+  // vibration: only while the phone itself is resting
+  const vr = Math.sqrt(vibRms);
+  if (motionOK){
+    if (shake > 1) out.vib = 0;
+    else {
+      const ratio = vr / vibFloor;
+      if (ratio < 1.3) vibFloor += (Math.max(.004, vr) - vibFloor)*.02;
+      out.vib = sensorEntity('vib', vr > 0.015 ? ratio : 0, K*1.3, [.5,.78], `진동 ${vr.toFixed(3)} m/s² · 평소 ${vibFloor.toFixed(3)}의 ×${ratio.toFixed(1)} · 기기 정지 상태`);
+    }
+  } else out.vib = 0;
+  // magnetic
+  if (magMode !== 'none'){
+    const unit = magMode === 'field' ? magDev : magDev;
+    const minAbs = magMode === 'field' ? 4 : 3;          // µT  or  deg-equivalent
+    const ratio = unit / magFloor;
+    if (ratio < 1.3) magFloor += (Math.max(magMode==='field'?1:.6, unit) - magFloor)*.02;
+    out.mag = sensorEntity('mag', unit > minAbs ? ratio : 0, K*1.3, [.5,.52],
+      magMode === 'field' ? `자기장 ${magVal.toFixed(1)}µT · 기준에서 ${magDev.toFixed(1)}µT 벗어남` : `기기는 안 돌았는데(자이로 ${rotNow.toFixed(1)}°/s) 나침반이 흔들림 · 흔들림 지수 ${magDev.toFixed(1)}`);
+  } else out.mag = 0;
+  return out;
+}
+
+// ---------- rendering ----------
+let showEvidence = false;
+function draw(now){
+  requestAnimationFrame(draw);
+  if (!stream || !W || vid.readyState < 2) return;
+  vctx.setTransform(DPR,0,0,DPR,0,0);
+  vctx.filter = 'saturate(.55) brightness(.75) contrast(1.1)';
+  vctx.drawImage(vid, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, W, H);
+  vctx.filter = 'none';
+  // scanline / vignette
+  const vg = vctx.createRadialGradient(W/2,H/2,Math.min(W,H)*.3,W/2,H/2,Math.max(W,H)*.75);
+  vg.addColorStop(0,'rgba(0,10,12,0)'); vg.addColorStop(1,'rgba(0,10,12,.7)'); vctx.fillStyle=vg; vctx.fillRect(0,0,W,H);
+  vctx.fillStyle='rgba(126,240,208,.035)'; const sy=(now/12)%H; vctx.fillRect(0,sy,W,2);
+
+  if (showEvidence && score){
+    const cw=W/GX, ch=H/GY;
+    for (let g=0; g<GX*GY; g++){ if(!cellType[g] || score[g]<=0) continue; const c=TYPES[cellType[g]].col;
+      vctx.fillStyle=`rgba(${c[0]},${c[1]},${c[2]},${Math.min(.55, score[g]/14)})`;
+      vctx.fillRect((g%GX)*cw, ((g/GX)|0)*ch, cw, ch); }
+  }
+  // entities
+  for (let i=ents.length-1;i>=0;i--){
+    const e = ents[i]; const age = now - e.seen;
+    if (age > 1600){ ents.splice(i,1); continue; }
+    const fadeIn = Math.min(1,(now-e.born)/500), fade = Math.min(fadeIn, 1 - Math.max(0,age-300)/1300);
+    drawEntity(e, fade, now);
+  }
+}
+function splitReason(r){ const parts=r.split(' · '); const out=['']; for(const p of parts){ const cur=out[out.length-1]; if(cur && (cur+' · '+p).length>30) out.push(p); else out[out.length-1]= cur? cur+' · '+p : p; } return out; }
+function drawEntity(e, a, now){
+  const T = TYPES[e.type], [r,g,b] = T.col;
+  const x = e.cx*W, y = e.cy*H;
+  const R = Math.max(28, Math.min(110, Math.sqrt(e.w*W*e.h*H)*.6 + 12)) * (1 + .06*Math.sin(now/300+e.id));
+  vctx.save(); vctx.globalAlpha = a;
+  vctx.globalCompositeOperation = 'lighter';
+  const gr = vctx.createRadialGradient(x,y,0,x,y,R*1.6);
+  gr.addColorStop(0,`rgba(${r},${g},${b},.55)`); gr.addColorStop(.45,`rgba(${r},${g},${b},.18)`); gr.addColorStop(1,`rgba(${r},${g},${b},0)`);
+  vctx.fillStyle=gr; vctx.beginPath(); vctx.arc(x,y,R*1.6,0,7); vctx.fill();
+  // wobbly body, shape driven by its real cells
+  vctx.beginPath();
+  for (let k=0;k<=24;k++){ const t=k/24*Math.PI*2; const w = R*(.62 + .12*Math.sin(t*3+now/400+e.id) + .06*Math.sin(t*5-now/250));
+    const px=x+Math.cos(t)*w, py=y+Math.sin(t)*w*1.08 - (t>Math.PI? 0: 0); k?vctx.lineTo(px,py):vctx.moveTo(px,py); }
+  vctx.fillStyle=`rgba(${r},${g},${b},.35)`; vctx.fill();
+  vctx.globalCompositeOperation='source-over';
+  // eyes
+  const blink = (Math.sin(now/900+e.id*3) > .96) ? .15 : 1;
+  vctx.fillStyle='rgba(5,10,16,.85)';
+  for (const s of [-1,1]){ vctx.beginPath(); vctx.ellipse(x+s*R*.22, y-R*.08, R*.08, R*.12*blink, 0, 0, 7); vctx.fill(); }
+  // bracket + label with real measurement
+  vctx.strokeStyle=`rgba(${r},${g},${b},.9)`; vctx.lineWidth=1.5; const q=R*1.15, L=10;
+  for (const [sx,sy] of [[-1,-1],[1,-1],[1,1],[-1,1]]){ vctx.beginPath(); vctx.moveTo(x+sx*q, y+sy*q-sy*L); vctx.lineTo(x+sx*q,y+sy*q); vctx.lineTo(x+sx*q-sx*L,y+sy*q); vctx.stroke(); }
+  vctx.font='700 13px sans-serif'; vctx.textAlign='center';
+  const label = `${T.name} · ${T.sig} ×${e.val.toFixed(1)}`;
+  const tw = vctx.measureText(label).width + 14;
+  vctx.fillStyle='rgba(4,10,16,.8)'; vctx.fillRect(x-tw/2, y+q+6, tw, 20);
+  vctx.fillStyle=`rgb(${r},${g},${b})`; vctx.fillText(label, x, y+q+20);
+  vctx.font='11px sans-serif'; vctx.fillStyle='rgba(220,235,255,.78)';
+  const rs = e.reason || ''; const lines = rs.length > 34 ? splitReason(rs) : [rs];
+  lines.forEach((ln,i)=>{ const lw=vctx.measureText(ln).width+10; vctx.fillStyle='rgba(4,10,16,.7)'; vctx.fillRect(x-lw/2,y+q+28+i*15,lw,15); vctx.fillStyle='rgba(220,235,255,.85)'; vctx.fillText(ln, x, y+q+39+i*15); });
+  vctx.fillStyle='rgba(126,240,208,.8)'; vctx.fillText('탭해서 포획', x, y+q+44+lines.length*15);
+  vctx.restore();
+  e.sx=x; e.sy=y; e.R=R*1.2;
+}
+
+// ---------- meters / status ----------
+function meters(sl){
+  const set=(id,v)=>$(id).style.width = Math.max(0,Math.min(100,v*100))+'%';
+  set('mMotion', lastMeters.motion); set('mLight', lastMeters.light); set('mColor', lastMeters.color); set('mAudio', sl.audio); set('mVib', sl.vib); set('mMag', sl.mag);
+  const live = ents.filter(e=>performance.now()-e.seen<400);
+  let html;
+  if (suppressed && !live.length) html = suppressed;
+  else if (live.length) html = `<b>감지됨</b> ${live.map(e=>TYPES[e.type].name).join(', ')} · 탭해서 포획하세요`;
+  else html = '관측 중… <b>감지된 신호 없음</b><br><span style="color:var(--dim);font-size:12px">신호가 기준을 넘을 때만 나타나요</span>';
+  const off = [];
+  if (!analyser) off.push('마이크');
+  if (!motionOK) off.push('진동 센서');
+  if (magMode === 'none') off.push('자기 센서');
+  if (off.length) html += `<br><span style="color:var(--dim);font-size:12px">이 기기에서 꺼짐: ${off.join(', ')}</span>`;
+  $('status').innerHTML = html;
+}
+
+// ---------- capture & collection ----------
+const COL_KEY = 'unseen_log_v1';
+let log = []; try{ log = JSON.parse(localStorage.getItem(COL_KEY)||'[]'); }catch(e){ log=[]; }
+function saveLog(){ try{ localStorage.setItem(COL_KEY, JSON.stringify(log.slice(0,40))); }catch(e){ log = log.slice(0,15); try{localStorage.setItem(COL_KEY, JSON.stringify(log));}catch(_){} } $('colCount').textContent = log.length; }
+saveLog();
+view.addEventListener('pointerdown', ev => {
+  const x = ev.clientX, y = ev.clientY;
+  const e = ents.filter(e=>e.R && Math.hypot(e.sx-x,e.sy-y) < e.R).sort((a,b)=>Math.hypot(a.sx-x,a.sy-y)-Math.hypot(b.sx-x,b.sy-y))[0];
+  if (!e) return;
+  // thumbnail of the actual spot
+  const t = document.createElement('canvas'); t.width=t.height=120; const tc=t.getContext('2d');
+  const side = Math.max(e.R*2, 80)*DPR; tc.drawImage(view, e.sx*DPR-side/2, e.sy*DPR-side/2, side, side, 0,0,120,120);
+  const T = TYPES[e.type];
+  const entry = { type:e.type, name:T.name, sig:T.sig, peak:+(e.peak||e.val).toFixed(2), reason:e.reason||'', dur:+((e.seen-e.born)/1000).toFixed(1),
+    area: ['audio','vib','mag'].includes(e.type) ? null : +(e.w*e.h*100).toFixed(1), at: new Date().toISOString(), img: t.toDataURL('image/jpeg',.7) };
+  log.unshift(entry); saveLog();
+  ents.splice(ents.indexOf(e),1);
+  $('flash').style.opacity=.6; setTimeout(()=>$('flash').style.opacity=0,80);
+  toast(`${T.name} 포획!`, `${entry.reason || T.sig} · ${entry.dur}초간 관측`);
+  beep();
+});
+let tt; function toast(a,b){ const el=$('toast'); el.innerHTML=a+(b?`<small>${b}</small>`:''); el.classList.add('on'); clearTimeout(tt); tt=setTimeout(()=>el.classList.remove('on'),2200); }
+let bctx; function beep(){ try{ bctx = bctx || new AudioContext(); [660,990].forEach((f,i)=>{ const o=bctx.createOscillator(), g=bctx.createGain(), t0=bctx.currentTime+i*.07; o.frequency.value=f; g.gain.setValueAtTime(.1,t0); g.gain.exponentialRampToValueAtTime(.001,t0+.2); o.connect(g).connect(bctx.destination); o.start(t0); o.stop(t0+.25); }); }catch(e){} }
+function showCollection(){
+  const grid = $('colGrid');
+  grid.innerHTML = log.length ? log.map(e=>`<div class="item"><img src="${e.img}" alt=""><b style="color:rgb(${TYPES[e.type].col})">${e.name}</b><br>${e.sig}<br><span style="color:#bcd">${e.reason||''}</span><br>최대 ×${e.peak} · ${e.dur}초${e.area!=null?` · 화면 ${e.area}%`:''}<br><span style="color:var(--dim)">${new Date(e.at).toLocaleString('ko-KR')}</span></div>`).join('')
+    : '<p style="color:var(--dim);grid-column:1/-1;text-align:center">아직 포획한 존재가 없어요.</p>';
+  $('colOv').classList.remove('hidden');
+}
+$('colBtn').onclick = showCollection;
+$('colClose').onclick = () => $('colOv').classList.add('hidden');
+$('colClear').onclick = () => { log = []; saveLog(); showCollection(); };
+$('evBtn').onclick = () => { showEvidence = !showEvidence; $('evBtn').classList.toggle('on', showEvidence); };
+
+// ---------- start ----------
+let stream = null;
+$('startBtn').onclick = async () => {
+  $('err').textContent = '';
+  // iOS needs these asked directly inside the tap, before anything else
+  const perms = [];
+  if (typeof DeviceMotionEvent !== 'undefined' && DeviceMotionEvent.requestPermission) perms.push(DeviceMotionEvent.requestPermission().catch(()=>{}));
+  if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) perms.push(DeviceOrientationEvent.requestPermission().catch(()=>{}));
+  await Promise.all(perms);
+  startMag();
+  try{
+    stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}, width:{ideal:640}, height:{ideal:480}}, audio:false});
+  }catch(e){ $('err').textContent = '카메라를 열 수 없어요. 권한을 허용했는지, https 주소로 열었는지 확인해 주세요.'; return; }
+  vid.srcObject = stream; await vid.play().catch(()=>{});
+  await new Promise(r => vid.readyState >= 2 ? r() : vid.onloadeddata = r);
+  setup(); startAudio();
+  $('intro').classList.add('hidden');
+  setInterval(() => { if (vid.readyState>=2){ visionStep(); meters(sensorsStep()); } }, 66);
+};
+requestAnimationFrame(draw);
+window.__obs = { ents, state:()=>({ents:ents.map(e=>({type:e.type,val:e.val})), suppressed, meters:lastMeters, warm}) };
+})();
+</script>
+</body>
+</html>
