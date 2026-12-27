@@ -78,7 +78,8 @@
     <h1>틈새 관측기</h1>
     <div class="sub">눈이 놓치는 형체와 신호를 찾아 보여주는 관측 장치</div>
     <p class="note"><b>정직하게 말씀드리면</b>, 귀신이나 영혼을 찾는 AI는 없어요. 이 앱은 AI 인체 인식 모델이 카메라 영상에서 <b>사람의 형체를 실제로 찾았을 때만</b> 그 뼈대와 얼굴 선을 그려요. 화면에 실제 사람이 있으면 그 사람이 잡히고, 어둡거나 멀거나 이불에 덮여 잘 안 보이는 사람도 모델이 정말 사람으로 판단했을 때만 나타나요. 아무것도 지어내지 않아요.</p>
-    <p class="note" style="border-left-color:#c4aaff">센서도 함께 켜져요. 눈으로 보기 힘든 <b>미세 움직임</b>(보라색 점), 들리지 않는 <b>초음파</b>(분홍 물결), <b>자기장 변화</b>(하늘색 곡선)를 이 폰의 평소 잡음보다 뚜렷하게 클 때만 보여줘요. 정체를 판단하지는 않고, 실제로 측정된 신호만 보여줘요. 마이크는 듣기만 하고 소리를 내지 않아요.</p>
+    <p class="note" style="border-left-color:#c4aaff">센서도 함께 켜져요. 눈으로 보기 힘든 <b>미세 움직임</b>(보라색 점), 들리지 않는 <b>초음파</b>(분홍 물결), <b>자기장 변화</b>(하늘색 곡선)를 이 폰의 평소 잡음보다 뚜렷하게 클 때만 보여줘요. 마이크는 듣기만 하고 소리를 내지 않아요.</p>
+    <p class="note" style="border-left-color:#ffd27a">보이는 사람 위에는 AI가 얼굴로 추정한 <b>나이·성별</b>과 뼈대로 읽은 <b>자세</b>를 써요. 카메라에 사람이 안 보여도 <b>두 가지 이상의 센서가 한 곳에 함께 반응</b>하면, 그 자리에 존재의 나이·성별·자세를 적어요. 이건 센서로 알아낸 사실이 아니라, 신호의 크기와 모양을 바탕으로 지어낸 상상이에요. 반응이 없으면 아무것도 나타나지 않아요.</p>
     <ul>
       <li><b>뼈대</b>: 머리·어깨·팔·손·엉덩이·다리·발 33곳 관절</li>
       <li><b>얼굴</b>: 얼굴 윤곽, 눈, 눈썹, 입술, 콧날</li>
@@ -121,10 +122,11 @@ const MODELS = 'https://storage.googleapis.com/mediapipe-models/';
 const LIBS = { bundle: MP + '/vision_bundle.js', wasm: MP + '/wasm',
   pose: MODELS + 'pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task',
   seg: MODELS + 'image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite',
-  face: MODELS + 'face_landmarker/face_landmarker/float16/latest/face_landmarker.task' };
+  face: MODELS + 'face_landmarker/face_landmarker/float16/latest/face_landmarker.task',
+  fa: 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js', faModel: 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model' };
 
 const WORKER_SRC = `
-let fc = null, fcx = null, scan = 0, pose = null, face = null, seg = null, M = null, src = null, sctx = null, zc = null, zctx = null, pass = 0;
+let agc = null, agx = null, fc = null, fcx = null, scan = 0, pose = null, face = null, seg = null, M = null, src = null, sctx = null, zc = null, zctx = null, pass = 0;
 const say = s => self.postMessage({type:'stage', stage:s});
 self.onmessage = async ev => {
   const m = ev.data;
@@ -158,6 +160,7 @@ self.onmessage = async ev => {
       const C = M.FaceLandmarker, pick = a => a.map(c => [c.start, c.end]);
       self.postMessage({type:'ready', conn:{ oval:pick(C.FACE_LANDMARKS_FACE_OVAL), lips:pick(C.FACE_LANDMARKS_LIPS),
         leye:pick(C.FACE_LANDMARKS_LEFT_EYE), reye:pick(C.FACE_LANDMARKS_RIGHT_EYE), lbrow:pick(C.FACE_LANDMARKS_LEFT_EYEBROW), rbrow:pick(C.FACE_LANDMARKS_RIGHT_EYEBROW) }});
+
     }catch(e){ self.postMessage({type:'fail', err:String(e && e.message || e)}); }
     return;
   }
@@ -279,11 +282,66 @@ self.onmessage = async ev => {
       }
       sr.close && sr.close();
     }
+    // face crops for the age / gender model (it runs in its own worker so it never slows the skeleton):
+    // up to two faces, every third pass, each turned upright by its eyes
+    if (m.wantAG && out.faces.length && tick % 3 === 2){
+      if (!agc){ agc = new OffscreenCanvas(112, 112); agx = agc.getContext('2d', {willReadFrequently:true}); }
+      out.crops = [];
+      for (let i = 0; i < Math.min(2, out.faces.length); i++){
+        const f = out.faces[i], P = j => [f[j][0]*m.w, f[j][1]*m.h];
+        let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; for (const q of f){ x0 = Math.min(x0, q[0]*m.w); x1 = Math.max(x1, q[0]*m.w); y0 = Math.min(y0, q[1]*m.h); y1 = Math.max(y1, q[1]*m.h); }
+        const [ax, ay] = P(33), [bx, by] = P(263), ang = Math.atan2(by - ay, bx - ax), size = Math.max(x1 - x0, y1 - y0)*1.05;
+        if (size < 24){ out.crops.push(null); continue; }
+        agx.setTransform(1,0,0,1,0,0); agx.fillStyle = '#000'; agx.fillRect(0,0,112,112);
+        agx.translate(56, 56); agx.rotate(-ang); agx.scale(112/size, 112/size); agx.translate(-(x0+x1)/2, -(y0+y1)/2); agx.drawImage(src, 0, 0);
+        agx.setTransform(1,0,0,1,0,0);
+        out.crops.push(agx.getImageData(0, 0, 112, 112).data.buffer);
+      }
+    }
   }catch(e){ out.err = String(e && e.message || e); }
-  self.postMessage({type:'result', rot:m.rot, out, ms: performance.now() - t0});
+  self.postMessage({type:'result', rot:m.rot, out, ms: performance.now() - t0}, (out.crops || []).filter(Boolean));
 };`;
 
-let aiCache = 0, hw = null, aiState = '불러오는 중', aiErr = '', CONN = null, hBusy = false, hMs = 0, hPass = 0;
+// ---------------- age / gender (face-api), in a second worker ----------------
+const AG_SRC = `
+let F = null;
+self.onmessage = async ev => {
+  const m = ev.data;
+  if (m.type === 'init'){
+    try{
+      const keep = async url => { try{ const c = await caches.open('unseen-ai-v1'); let r = await c.match(url);
+        if (!r){ r = await fetch(url, {mode:'cors'}); if (!r.ok) throw new Error(r.status); await c.put(url, r.clone()); } return r; }catch(e){ return fetch(url); } };
+      importScripts(URL.createObjectURL(await (await keep(m.lib)).blob())); F = self.faceapi; class D{}
+      F.env.setEnv({ Canvas: OffscreenCanvas, CanvasRenderingContext2D: self.OffscreenCanvasRenderingContext2D || D, Image: D, ImageData, Video: D,
+        createCanvasElement: () => new OffscreenCanvas(1,1), createImageElement: () => new D(), createVideoElement: () => new D(), fetch: keep, readFile: () => { throw new Error('no fs'); } });
+      let ok = false; for (const b of ['webgl', 'wasm', 'cpu']){ try{ if (await F.tf.setBackend(b)){ await F.tf.ready(); ok = true; break; } }catch(e){} }
+      if (!ok) throw new Error('no backend');
+      await F.nets.ageGenderNet.loadFromUri(m.model);
+      const z = F.tf.zeros([112, 112, 3]); await F.nets.ageGenderNet.predictAgeAndGender(z); z.dispose();   // warm up once
+      self.postMessage({type:'ready', backend: F.tf.getBackend()});
+    }catch(e){ self.postMessage({type:'fail', err: String(e && e.message || e)}); }
+    return;
+  }
+  if (!F) return;
+  const t = F.tf.browser.fromPixels(new ImageData(new Uint8ClampedArray(m.buf), 112, 112));
+  try{ const r = await F.nets.ageGenderNet.predictAgeAndGender(t);
+    self.postMessage({type:'ag', id: m.id, age: r.age, male: r.gender === 'male' ? r.genderProbability : 1 - r.genderProbability }); }
+  catch(e){ self.postMessage({type:'ag', id: m.id, err: true}); }
+  t.dispose();
+};`;
+let agw = null, agBusy = 0;
+function startAG(){
+  try{
+    agw = new Worker(URL.createObjectURL(new Blob([AG_SRC], {type:'text/javascript'})));
+    agw.onmessage = ev => { const m = ev.data;
+      if (m.type === 'ready') agState = '켜짐';
+      else if (m.type === 'fail'){ agState = '꺼짐'; agw.terminate(); agw = null; }
+      else if (m.type === 'ag'){ agBusy = Math.max(0, agBusy - 1); const e = people.find(p => p.id === m.id); if (e && !m.err) addAG(e, m); } };
+    agw.postMessage({type:'init', lib: LIBS.fa, model: LIBS.faModel});
+  }catch(e){ agState = '꺼짐'; }
+}
+function sendAG(e, buf){ if (agw && agState === '켜짐' && buf && agBusy < 2){ agBusy++; agw.postMessage({type:'ag', id: e.id, buf}, [buf]); } }
+let agState = '준비 중', aiCache = 0, hw = null, aiState = '불러오는 중', aiErr = '', CONN = null, hBusy = false, hMs = 0, hPass = 0;
 function setPill(){
   let dot = '#f5c84c', txt = aiState;
   if (aiState === '작동 중') dot = '#5df29a';
@@ -297,7 +355,7 @@ function startAI(){
     hw.onmessage = ev => {
       const m = ev.data;
       if (m.type === 'stage') aiState = m.stage;
-      else if (m.type === 'ready'){ CONN = m.conn; aiState = '작동 중'; sendFrame(); }
+      else if (m.type === 'ready'){ CONN = m.conn; aiState = '작동 중'; sendFrame(); startAG(); }
       else if (m.type === 'cache') aiCache = m.n;
       else if (m.type === 'fail'){ aiState = '불러오지 못함 (인터넷 연결 확인)'; aiErr = m.err; }
       else if (m.type === 'result'){ hBusy = false; hPass++; hMs = hMs ? hMs*.7 + m.ms*.3 : m.ms; onResult(m); sendFrame(); }   // next frame right away: as fast as the phone can go
@@ -374,7 +432,7 @@ function sendFrame(){
   };
   createImageBitmap(vid, crop.sx, crop.sy, crop.sw, crop.sh, {resizeWidth:UW, resizeHeight:UH, resizeQuality:'low'})
     .catch(fallback)
-    .then(bmp => hw.postMessage({type:'frame', bmp, UW, UH, rot}, [bmp]))
+    .then(bmp => hw.postMessage({type:'frame', bmp, UW, UH, rot, wantAG: agState === '켜짐'}, [bmp]))
     .catch(() => { hBusy = false; setTimeout(sendFrame, 300); });
 }
 
@@ -411,26 +469,98 @@ function onResult(m){
     found++; score += vis.length;
     const box = boxOf(vis), fi = faces.findIndex((f, i) => !used.has(i) && inside(pad(box,.05), boxOf(f)));
     const face = fi >= 0 ? faces[fi] : null; if (fi >= 0) used.add(fi);
+    const ag = fi >= 0 && o.crops ? o.crops[fi] : null;
     let best = null, bv = .3;
     for (const e of people){ if (e.mt === now) continue; const v = ovl(e.box, box); if (v > bv){ bv = v; best = e; } }
     if (best && best.k) for (let i=0;i<k.length;i++){ const a = best.k[i]; if (a && a[2] > T && k[i][2] > T){ k[i][0] = k[i][0]*.6 + a[0]*.4; k[i][1] = k[i][1]*.6 + a[1]*.4; } }
     const fo = face ? faceObj(face) : (best && now - (best.faceT||0) < Math.max(2000, hMs*3) ? best.face : null);
     const upd = { box, k, face:fo, faceT: face ? now : (best ? best.faceT : 0), parts: partsOf(k, fo), seen:now, mt:now };
-    if (best) Object.assign(best, upd, {hits: best.hits + 1});
-    else if (!people.some(e => ovl(e.box, box) > .5)) people.push(Object.assign({id:pid++, hits:1, born:now}, upd));
+    if (best){ Object.assign(best, upd, {hits: best.hits + 1}); sendAG(best, ag); }
+    else if (!people.some(e => ovl(e.box, box) > .5)){ const e = Object.assign({id:pid++, hits:1, born:now}, upd); sendAG(e, ag); people.push(e); }
   }
   faces.forEach((f, i) => {
     if (used.has(i)) return; found++;
     const fb = boxOf(f), best = people.find(e => ovl(pad(e.box,.05), fb) > .3);
     const upd = { box: best && best.k ? best.box : fb, face: faceObj(f), faceT: now, seen: now, mt: now };
-    if (best){ Object.assign(best, upd, {hits: best.hits + 1}); best.parts = partsOf(best.k, best.face); }
-    else people.push(Object.assign({id:pid++, k:null, hits:1, born:now, parts:['얼굴']}, upd));
+    const ag = o.crops ? o.crops[i] : null;
+    if (best){ Object.assign(best, upd, {hits: best.hits + 1}); best.parts = partsOf(best.k, best.face); sendAG(best, ag); }
+    else { const e = Object.assign({id:pid++, k:null, hits:1, born:now, parts:['얼굴']}, upd); sendAG(e, ag); people.push(e); }
   });
   noteRot(m.rot, score + faces.length*12);
   // a face was only found turned sideways: look at the whole frame that way from now on
   // (only when it keeps happening: any face seen the normal way cancels it)
   if (o.faces.length && !o.turn) turnHits[0] = turnHits[1] = 0;
   if (o.turn){ turnHits[o.turn - 1]++; if (turnHits[o.turn - 1] >= 2){ orient.locked = o.turn; orient.miss = 0; orient.since = 0; turnHits[0] = turnHits[1] = 0; } }   // a face counts a lot: the face model only works on fairly upright faces
+}
+// age / gender: the AI's estimates are averaged over passes so one odd frame does not change the label
+function addAG(e, ag){
+  if (!ag) return;
+  e.agN = (e.agN || 0) + 1;
+  const a = e.agN === 1 ? 1 : Math.max(.15, 1/e.agN);
+  e.age = e.agN === 1 ? ag.age : e.age*(1-a) + ag.age*a;
+  e.male = e.agN === 1 ? ag.male : e.male*(1-a) + ag.male*a;
+}
+// posture, read from the skeleton's joints (y grows downward)
+function postureOf(e){
+  const k = e.k, T = visT(), v = i => k && k[i] && k[i][2] > T, mid = (a, b) => [(k[a][0]+k[b][0])/2, (k[a][1]+k[b][1])/2];
+  const out = [];
+  // a face whose eyes line up vertically means the head is on its side: lying down
+  const roll = e.face ? Math.abs(Math.atan2((e.face.pts[263][1]-e.face.pts[33][1]), (e.face.pts[263][0]-e.face.pts[33][0])*W/H))*180/Math.PI : null;
+  const sideHead = roll != null && roll > 55 && roll < 125;
+  if (!k || sideHead) return e.face ? [sideHead ? '누워 있음' : null, lookOf(e.face)].filter(Boolean) : [];
+  const sh = v(11) && v(12) ? mid(11, 12) : v(11) ? k[11] : v(12) ? k[12] : null;
+  const hp = v(23) && v(24) ? mid(23, 24) : v(23) ? k[23] : v(24) ? k[24] : null;
+  const ar = W/H;   // compare distances in screen proportions
+  const dx = (p, q) => (q[0]-p[0])*ar, dy = (p, q) => q[1]-p[1];
+  if (sh && hp){
+    const tx = dx(sh, hp), ty = dy(sh, hp), tl = Math.hypot(tx, ty) || 1e-3, tilt = Math.abs(Math.atan2(tx, ty))*180/Math.PI;
+    if (tilt > 60) out.push('누워 있음');
+    else {
+      const knees = [25, 26].filter(v), ankles = [27, 28].filter(v);
+      if (knees.length){
+        const kn = knees.map(i => k[i]), thigh = Math.max(...kn.map(q => dy(hp, q)))/tl;
+        if (thigh > .55 && ankles.length) out.push('서 있음');
+        else if (thigh < .35) out.push('앉아 있음');
+        else out.push(ankles.length ? '서 있음' : '무릎을 굽힘');
+      } else out.push('상반신만 보임');
+      if (tilt > 18) out.push('몸을 기울임');
+    }
+  } else if (sh) out.push('상반신만 보임');
+  const up = [[15, 11], [16, 12]].filter(([w, s]) => v(w) && v(s) && k[w][1] < k[s][1] - .02).length;
+  if (up === 2) out.push('양팔을 듦'); else if (up === 1) out.push('한쪽 팔을 듦');
+  if (v(0) && [15, 16].some(w => v(w) && Math.hypot(dx(k[0], k[w]), dy(k[0], k[w])) < .08)) out.push('손이 얼굴 가까이');
+  if (e.face) out.push(lookOf(e.face));
+  return out;
+}
+function lookOf(f){
+  // where the nose sits between the two cheek edges (works for a tilted or lying head too)
+  const p = f.pts, d = (a, b) => Math.hypot((p[a][0]-p[b][0])*W/H, p[a][1]-p[b][1]), dl = d(1, 234), dr = d(1, 454);
+  const yaw = Math.abs(dl/((dl + dr) || 1e-3) - .5);
+  return yaw < .12 ? '정면을 봄' : yaw < .3 ? '고개를 살짝 돌림' : '옆을 봄';
+}
+function ageWords(e){
+  if (!e.agN) return agState === '꺼짐' ? '' : e.face ? '나이·성별 분석 중' : '';
+  const a = Math.round(e.age), g = e.male > .75 ? '남성' : e.male < .25 ? '여성' : '성별 불확실';
+  return `${a}세 전후 · ${g}`;
+}
+function labelOf(e){ return [ageWords(e), postureOf(e).join(' · ')].filter(Boolean); }
+function drawLabel(c, lines, cx, y, sc, col, w){
+  if (!lines.length) return;
+  c.save(); c.textAlign = 'center'; c.textBaseline = 'bottom'; c.font = `700 ${13*sc}px "Pretendard","Apple SD Gothic Neo","Noto Sans KR",sans-serif`;
+  const half = Math.max(...lines.map(t => c.measureText(t).width))/2 + 6*sc; if (w) cx = Math.max(half, Math.min(w - half, cx));
+  c.shadowColor = 'rgba(0,0,0,.95)'; c.shadowBlur = 6*sc; c.lineJoin = 'round';
+  const lh = 17*sc; let yy = y - (lines.length - 1)*lh;
+  for (let i = 0; i < lines.length; i++){
+    const t = lines[i]; c.lineWidth = 3*sc; c.strokeStyle = 'rgba(0,0,0,.75)'; c.strokeText(t, cx, yy);
+    c.fillStyle = i === 0 ? col : 'rgba(240,248,255,.95)'; c.fillText(t, cx, yy); yy += lh;
+  }
+  c.restore();
+}
+function labelPos(e, w, h, mir){
+  const b = e.box, cx = ((b[0]+b[2])/2), x = (mir ? 1 - cx : cx)*w;
+  let top = b[1];
+  if (e.face) top = Math.min(top, e.face.box[1]);
+  return [Math.max(70, Math.min(w - 70, x)), Math.max(48, top*h - 10)];
 }
 function faceObj(f){
   const oval = CONN.oval.map(c => f[c[0]]), b = boxOf(oval);
@@ -470,6 +600,7 @@ function frame(now){
   const vg = vctx.createRadialGradient(W/2,H/2,Math.min(W,H)*.3,W/2,H/2,Math.max(W,H)*.75);
   vg.addColorStop(0,'rgba(0,10,12,0)'); vg.addColorStop(1,'rgba(0,10,12,.65)'); vctx.fillStyle = vg; vctx.fillRect(0,0,W,H);
   drawSignals(vctx, W, H, 1, mirrored(), now);
+  drawFusedLabels(vctx, W, H, 1, mirrored());
   for (let i=people.length-1; i>=0; i--){
     const e = people[i], age = now - e.seen;
     if (age > life()){ people.splice(i, 1); continue; }
@@ -479,6 +610,7 @@ function frame(now){
     vctx.save(); vctx.globalAlpha = a;
     if (e.k) drawSkeleton(vctx, e.k, W, H, 1, mirrored());
     if (e.face) drawFace(vctx, e.face, W, H, 1, mirrored());
+    { const [lx, ly] = labelPos(e, W, H, mirrored()); drawLabel(vctx, labelOf(e), lx, ly, 1, 'rgb(126,240,208)', W); }
     vctx.restore();
     e.shown = true;
   }
@@ -489,7 +621,7 @@ requestAnimationFrame(frame);
 // Each shows only when the measurement rises clearly above this phone's own learned noise and stays there.
 // Places where the AI already sees a person are left out, so ordinary human movement is not counted twice.
 const sensK = () => 4.2 - (+$('sens').value)/100*2.6;            // threshold: 4.2 ... 1.6 times the noise
-const SIG = { track:[], motion:[], audio:0, mag:0, magMode:'none', mic:false };
+const SIG = { seq:1, desc:{}, track:[], motion:[], audio:0, mag:0, magMode:'none', mic:false };
 const pcan = document.createElement('canvas'), pc = pcan.getContext('2d', {willReadFrequently:true});
 const CELL = 8; let PW = 0, PH = 0, GX = 0, GY = 0, bgL, prevL, Epix, floorS, floorM, floorA, actE, score, glareH, warmS = 0, expCool = 0, quietMed = 2;
 function sigReset(){
@@ -568,10 +700,19 @@ function cameraStep(){
     found.push({ pts: pts.length > 500 ? pts.filter((_, i) => i % Math.ceil(pts.length/500) === 0) : pts, box: boxOf(pts), seen: now });
   }
   // a group must be found again and again (about 0.8 seconds) before it is shown
-  for (const f of found){ const prev = SIG.track.find(e => ovl(pad(f.box,.03), e.box) > .3); f.hits = prev ? prev.hits + 1 : 1; }
+  for (const f of found){ const prev = SIG.track.find(e => ovl(pad(f.box,.03), e.box) > .3); f.hits = prev ? prev.hits + 1 : 1;
+    f.id = prev ? prev.id : SIG.seq++; f.born = prev ? prev.born : now;
+    f.trail = (prev ? prev.trail : []).concat([[(f.box[0]+f.box[2])/2, (f.box[1]+f.box[3])/2, now]]).filter(q => now - q[2] < 3000); }
   const keep = SIG.track.filter(e => now - e.seen < 1200 && !found.some(f => ovl(pad(f.box,.03), e.box) > .3));
   SIG.track = keep.concat(found);
   SIG.motion = SIG.track.filter(e => e.hits >= 8);
+  // two or more sensors at once: a camera micro-motion area while ultrasound or the magnetic field also reacts.
+  // (the microphone and magnetometer cannot tell direction, so the camera area is where it is placed)
+  for (const e of SIG.motion){
+    const others = [SIG.audio ? '초음파' : '', SIG.mag ? '자기장' : ''].filter(Boolean);
+    e.fused = others.length ? others : null;
+    if (e.fused){ e.fusedT = now; if (!SIG.desc[e.id]) SIG.desc[e.id] = imagine(e); }
+  }
 }
 setInterval(cameraStep, 100);
 
@@ -636,6 +777,33 @@ function magStep(){
 }
 setInterval(() => { audioStep(); magStep(); }, 100);
 
+// For an area where two sensors react together, the being's age, gender and posture are imagined from
+// that area's own measured values (its size, its proportions, which sensors reacted, how strongly).
+// Same values, same description; it is fixed once for that area so it does not flicker.
+function imagine(e){
+  const bw = (e.box[2]-e.box[0])*W, bh = (e.box[3]-e.box[1])*H, area = (e.box[2]-e.box[0])*(e.box[3]-e.box[1]);
+  let seed = (e.id*2654435761 ^ Math.round(area*1e5)*40503 ^ Math.round(bh/Math.max(1, bw)*100)*97 ^ (SIG.audio ? 7919 : 0) ^ (SIG.mag ? 104729 : 0)) >>> 0;
+  const rnd = () => { seed = (seed*1664525 + 1013904223) >>> 0; return seed/4294967296; };
+  const ratio = bh/Math.max(1, bw);
+  const posture = ratio > 1.5 ? '서 있음' : ratio < .7 ? (rnd() < .5 ? '누워 있음' : '웅크리고 있음') : (rnd() < .6 ? '앉아 있음' : '몸을 숙이고 있음');
+  const age = area < .01 ? 6 + Math.floor(rnd()*9) : 18 + Math.floor(rnd()*62);
+  const gender = rnd() < .5 ? '남성' : '여성';
+  const extra = ['이쪽을 보고 있음', '등을 돌리고 있음', '고개를 숙이고 있음', '옆을 보고 있음'][Math.floor(rnd()*4)];
+  return { age, gender, posture, extra };
+}
+function moveWords(e){
+  const t = e.trail || []; if (t.length < 4) return '제자리';
+  const a = t[0], b = t[t.length-1], dt = Math.max(.3, (b[2]-a[2])/1000), dx = (b[0]-a[0])*W/dt, dy = (b[1]-a[1])*H/dt, sp = Math.hypot(dx, dy);
+  if (sp < 25 || b[2] - a[2] < 1500) return '제자리에 머묾';
+  const dir = Math.abs(dx) > Math.abs(dy) ? ((mirrored() ? -dx : dx) > 0 ? '오른쪽' : '왼쪽') : (dy > 0 ? '아래쪽' : '위쪽');
+  return `${dir}으로 ${sp < 40 ? '천천히' : '빠르게'} 움직임`;
+}
+function fusedLabel(e){ const d = SIG.desc[e.id]; if (!d) return []; return [`${d.age}세 전후 · ${d.gender}`, `${d.posture} · ${d.extra}`, moveWords(e)]; }
+function drawFusedLabels(c, w, h, sc, mir){
+  for (const e of SIG.motion){ if (!e.fused) continue;
+    const cx = (e.box[0]+e.box[2])/2, x = Math.max(80*sc, Math.min(w - 80*sc, (mir ? 1 - cx : cx)*w)), y = Math.max(60*sc, e.box[1]*h - 8*sc);
+    drawLabel(c, fusedLabel(e), x, y, sc, 'rgb(214,198,255)', w); }
+}
 // drawing: changed pixels as fine dots, ultrasound as a thin wave, magnetic field as thin side arcs
 function drawSignals(c, w, h, sc, mir, now){
   for (const e of SIG.motion){
@@ -669,6 +837,7 @@ setInterval(() => {
     const lines = [];
     if (shown.length) lines.push(`<b>사람 형체${shown.length > 1 ? ' ' + shown.length + '명' : ''}</b> ${order.filter(p => parts.includes(p)).join(' · ')}`);
     if (sig.length) lines.push(`<b style="color:#d6c6ff">${sig.join(' · ')}</b>`);
+    if (SIG.motion.some(e => e.fused)) lines.push(`<b style="color:#ffd27a">센서 ${1 + SIG.motion.find(e => e.fused).fused.length}개가 한 곳에 반응</b>`);
     html = lines.length ? lines.join('<br>') + (shown.length || SIG.motion.length ? '<small>잡힌 곳을 탭하면 기록에 저장돼요</small>' : '') : '관측 중… <b>감지된 것 없음</b>';
   }
   $('status').innerHTML = html;
@@ -699,13 +868,13 @@ view.addEventListener('pointerdown', ev => {
   if (!e){
     const mo = SIG.motion.find(m => { const b = pad(m.box, .06); return px>b[0] && px<b[2] && y>b[1] && y<b[3]; });
     if (!mo) return;
-    e = { box: mo.box, parts: ['미세 움직임'], sig: '미세 움직임' };
+    e = { box: mo.box, parts: mo.fused ? fusedLabel(mo) : ['미세 움직임'], sig: mo.fused ? '여러 센서 반응' : '미세 움직임' };
   }
   const b = pad(e.box, .06), bx0 = Math.max(0, (mirrored() ? 1 - b[2] : b[0]))*W, by0 = Math.max(0, b[1])*H;
   const bw = Math.min(W - bx0, (b[2]-b[0])*W), bh = Math.min(H - by0, (b[3]-b[1])*H);
   const t = document.createElement('canvas'), s = 160 / Math.max(bw, bh); t.width = Math.max(40, bw*s); t.height = Math.max(40, bh*s);
   t.getContext('2d').drawImage(view, bx0*DPR, by0*DPR, bw*DPR, bh*DPR, 0, 0, t.width, t.height);
-  log.unshift({ type: e.sig ? 'signal' : 'human', sig: e.sig || '사람 형체', form: e.sig ? '' : e.parts.join(' · '), at: new Date().toISOString(), img: t.toDataURL('image/jpeg', .75) });
+  log.unshift({ type: e.sig ? 'signal' : 'human', sig: e.sig || '사람 형체', form: e.sig ? (e.parts[0] === '미세 움직임' ? '' : e.parts.join(' · ')) : labelOf(e).join(' · ') || e.parts.join(' · '), at: new Date().toISOString(), img: t.toDataURL('image/jpeg', .75) });
   saveLog(); flash(); toast('기록에 저장했어요', e.parts.join(' · '));
 });
 
@@ -739,7 +908,9 @@ $('shotBtn').onclick = () => {
   x.putImageData(enhance(x.getImageData(0, 0, PW, PH)), 0, 0);
   const clean = document.createElement('canvas'); clean.width = PW; clean.height = PH; clean.getContext('2d').drawImage(c, 0, 0);
   drawSignals(x, PW, PH, PW/W, mir, performance.now());
-  for (const e of P){ x.globalAlpha = .85; if (e.k) drawSkeleton(x, e.k, PW, PH, PW/W, mir); if (e.face) drawFace(x, e.face, PW, PH, PW/W, mir); x.globalAlpha = 1; }
+  drawFusedLabels(x, PW, PH, PW/W, mir);
+  for (const e of P){ x.globalAlpha = .85; if (e.k) drawSkeleton(x, e.k, PW, PH, PW/W, mir); if (e.face) drawFace(x, e.face, PW, PH, PW/W, mir); x.globalAlpha = 1;
+    const [lx, ly] = labelPos(e, PW, PH, mir); drawLabel(x, labelOf(e), lx, ly, PW/W, 'rgb(126,240,208)', PW); }
   const f = P[0] && P[0].face;
   if (f){
     // enlarged face from the same enhanced photo, top-left
@@ -779,7 +950,7 @@ $('camBtn').onclick = async () => {
   catch(e){ facing = prev; toast('카메라를 바꿀 수 없어요'); openCamera().catch(()=>{}); }
 };
 
-window.__obs = { photo: () => $('shotBtn').onclick(), state: () => ({ cache: aiCache, ai: aiState, err: aiErr, ms: Math.round(hMs), lock: orient.locked, sig: { motion: SIG.motion.length, audio: SIG.audio, mag: SIG.mag, mic: SIG.mic, magMode: SIG.magMode }, people: people.map(e => ({hits:e.hits, parts:e.parts.join('·'), face:!!e.face, k:!!e.k})) }) };
+window.__obs = { photo: () => $('shotBtn').onclick(), state: () => ({ ag: agState, labels: people.filter(e => e.shown).map(e => labelOf(e).join(' / ')), fused: SIG.motion.filter(e => e.fused).map(e => fusedLabel(e).join(' / ')), cache: aiCache, ai: aiState, err: aiErr, ms: Math.round(hMs), lock: orient.locked, sig: { motion: SIG.motion.length, audio: SIG.audio, mag: SIG.mag, mic: SIG.mic, magMode: SIG.magMode }, people: people.map(e => ({hits:e.hits, parts:e.parts.join('·'), face:!!e.face, k:!!e.k})) }) };
 }
 </script>
 </body>
