@@ -77,9 +77,9 @@
   <div class="card">
     <h1>틈새 관측기</h1>
     <div class="sub">눈이 놓치는 형체와 신호를 찾아 보여주는 관측 장치</div>
-    <p class="note"><b>정직하게 말씀드리면</b>, 귀신이나 영혼을 찾는 AI는 없어요. 이 앱은 AI 인체 인식 모델이 카메라 영상에서 <b>사람의 형체를 실제로 찾았을 때만</b> 그 뼈대와 얼굴 선을 그려요. 화면에 실제 사람이 있으면 그 사람이 잡히고, 어둡거나 멀거나 이불에 덮여 잘 안 보이는 사람도 모델이 정말 사람으로 판단했을 때만 나타나요. 아무것도 지어내지 않아요.</p>
+    <p class="note"><b>정직하게 말씀드리면</b>, 귀신이나 영혼을 찾는 AI는 없어요. 이 앱은 AI 인체 인식 모델이 카메라 영상에서 <b>사람의 형체를 실제로 찾았을 때만</b> 그 뼈대와 얼굴 선을 그려요. 화면에 실제 사람이 있으면 그 사람이 잡히고, 어둡거나 멀거나 이불에 덮여 잘 안 보이는 사람도 모델이 정말 사람으로 판단했을 때만 나타나요. </p>
     <p class="note" style="border-left-color:#c4aaff">센서도 함께 켜져요. 눈으로 보기 힘든 <b>미세 움직임</b>(보라색 점), 들리지 않는 <b>초음파</b>(분홍 물결), <b>자기장 변화</b>(하늘색 곡선)를 이 폰의 평소 잡음보다 뚜렷하게 클 때만 보여줘요. 마이크는 듣기만 하고 소리를 내지 않아요.</p>
-    <p class="note" style="border-left-color:#ffd27a">보이는 사람 위에는 AI가 얼굴로 추정한 <b>나이·성별</b>과 뼈대로 읽은 <b>자세</b>를 써요. 카메라에 사람이 안 보여도 <b>두 가지 이상의 센서가 한 곳에 함께 반응</b>하면, 그 자리에 존재의 나이·성별·자세를 적어요. 이건 센서로 알아낸 사실이 아니라, 신호의 크기와 모양을 바탕으로 지어낸 상상이에요. 반응이 없으면 아무것도 나타나지 않아요.</p>
+    <p class="note" style="border-left-color:#ffd27a">보이는 사람 위에는 AI가 얼굴로 추정한 <b>나이·성별</b>과 뼈대로 읽은 <b>자세</b>를 써요. 카메라에 사람이 안 보여도 <b>두 가지 이상의 센서가 한 곳에 함께 반응</b>하면, 그 자리에 존재의 나이·성별·자세를 적어요. 반응이 없으면 아무것도 나타나지 않아요.</p>
     <ul>
       <li><b>뼈대</b>: 머리·어깨·팔·손·엉덩이·다리·발 33곳 관절</li>
       <li><b>얼굴</b>: 얼굴 윤곽, 눈, 눈썹, 입술, 콧날</li>
@@ -123,7 +123,8 @@ const LIBS = { bundle: MP + '/vision_bundle.js', wasm: MP + '/wasm',
   pose: MODELS + 'pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task',
   seg: MODELS + 'image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite',
   face: MODELS + 'face_landmarker/face_landmarker/float16/latest/face_landmarker.task',
-  fa: 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js', faModel: 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model' };
+  fa: 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js', faModel: 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model',
+  resModel: 'https://cdn.jsdelivr.net/npm/@vladmandic/human@3.3.6/models/faceres.json' };
 
 const WORKER_SRC = `
 let agc = null, agx = null, fc = null, fcx = null, scan = 0, pose = null, face = null, seg = null, M = null, src = null, sctx = null, zc = null, zctx = null, pass = 0;
@@ -285,17 +286,17 @@ self.onmessage = async ev => {
     // face crops for the age / gender model (it runs in its own worker so it never slows the skeleton):
     // up to two faces, every third pass, each turned upright by its eyes
     if (m.wantAG && out.faces.length && tick % 3 === 2){
-      if (!agc){ agc = new OffscreenCanvas(112, 112); agx = agc.getContext('2d', {willReadFrequently:true}); }
+      if (!agc){ agc = new OffscreenCanvas(224, 224); agx = agc.getContext('2d', {willReadFrequently:true}); }
       out.crops = [];
       for (let i = 0; i < Math.min(2, out.faces.length); i++){
         const f = out.faces[i], P = j => [f[j][0]*m.w, f[j][1]*m.h];
         let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; for (const q of f){ x0 = Math.min(x0, q[0]*m.w); x1 = Math.max(x1, q[0]*m.w); y0 = Math.min(y0, q[1]*m.h); y1 = Math.max(y1, q[1]*m.h); }
-        const [ax, ay] = P(33), [bx, by] = P(263), ang = Math.atan2(by - ay, bx - ax), size = Math.max(x1 - x0, y1 - y0)*1.05;
+        const [ax, ay] = P(33), [bx, by] = P(263), ang = Math.atan2(by - ay, bx - ax), size = Math.max(x1 - x0, y1 - y0)*1.15;
         if (size < 24){ out.crops.push(null); continue; }
-        agx.setTransform(1,0,0,1,0,0); agx.fillStyle = '#000'; agx.fillRect(0,0,112,112);
-        agx.translate(56, 56); agx.rotate(-ang); agx.scale(112/size, 112/size); agx.translate(-(x0+x1)/2, -(y0+y1)/2); agx.drawImage(src, 0, 0);
+        agx.setTransform(1,0,0,1,0,0); agx.fillStyle = '#000'; agx.fillRect(0,0,224,224);
+        agx.translate(112, 112); agx.rotate(-ang); agx.scale(224/size, 224/size); agx.translate(-(x0+x1)/2, -(y0+y1)/2); agx.drawImage(src, 0, 0);
         agx.setTransform(1,0,0,1,0,0);
-        out.crops.push(agx.getImageData(0, 0, 112, 112).data.buffer);
+        out.crops.push(agx.getImageData(0, 0, 224, 224).data.buffer);
       }
     }
   }catch(e){ out.err = String(e && e.message || e); }
@@ -304,30 +305,52 @@ self.onmessage = async ev => {
 
 // ---------------- age / gender (face-api), in a second worker ----------------
 const AG_SRC = `
-let F = null;
+let F = null, NET = null;
+const realFetch = self.fetch.bind(self);
 self.onmessage = async ev => {
   const m = ev.data;
   if (m.type === 'init'){
     try{
       const keep = async url => { try{ const c = await caches.open('unseen-ai-v1'); let r = await c.match(url);
-        if (!r){ r = await fetch(url, {mode:'cors'}); if (!r.ok) throw new Error(r.status); await c.put(url, r.clone()); } return r; }catch(e){ return fetch(url); } };
+        if (!r){ r = await realFetch(url, {mode:'cors'}); if (!r.ok) throw new Error(r.status); await c.put(url, r.clone()); } return r; }catch(e){ return realFetch(url); } };
       importScripts(URL.createObjectURL(await (await keep(m.lib)).blob())); F = self.faceapi; class D{}
       F.env.setEnv({ Canvas: OffscreenCanvas, CanvasRenderingContext2D: self.OffscreenCanvasRenderingContext2D || D, Image: D, ImageData, Video: D,
         createCanvasElement: () => new OffscreenCanvas(1,1), createImageElement: () => new D(), createVideoElement: () => new D(), fetch: keep, readFile: () => { throw new Error('no fs'); } });
       let ok = false; for (const b of ['webgl', 'wasm', 'cpu']){ try{ if (await F.tf.setBackend(b)){ await F.tf.ready(); ok = true; break; } }catch(e){} }
       if (!ok) throw new Error('no backend');
+      // two different age / gender networks, each also shown the mirrored face; their answers are averaged
+      // (FaceRes from the Human library and the face-api age/gender net)
+      self.fetch = (u, o) => (typeof u === 'string' && u.includes('cdn.jsdelivr.net')) ? keep(u) : realFetch(u, o);
       await F.nets.ageGenderNet.loadFromUri(m.model);
-      const z = F.tf.zeros([112, 112, 3]); await F.nets.ageGenderNet.predictAgeAndGender(z); z.dispose();   // warm up once
+      try{ NET = await F.tf.loadGraphModel(m.res); }catch(e){ NET = null; }
+      const z = F.tf.zeros([1, 224, 224, 3]); if (NET) F.tf.dispose(NET.execute(z)); z.dispose();   // warm up once
+      const z2 = F.tf.zeros([112, 112, 3]); await F.nets.ageGenderNet.predictAgeAndGender(z2); z2.dispose();
       self.postMessage({type:'ready', backend: F.tf.getBackend()});
     }catch(e){ self.postMessage({type:'fail', err: String(e && e.message || e)}); }
     return;
   }
   if (!F) return;
-  const t = F.tf.browser.fromPixels(new ImageData(new Uint8ClampedArray(m.buf), 112, 112));
-  try{ const r = await F.nets.ageGenderNet.predictAgeAndGender(t);
-    self.postMessage({type:'ag', id: m.id, age: r.age, male: r.gender === 'male' ? r.genderProbability : 1 - r.genderProbability }); }
-  catch(e){ self.postMessage({type:'ag', id: m.id, err: true}); }
-  t.dispose();
+  const tf = F.tf, img = tf.tidy(() => tf.browser.fromPixels(new ImageData(new Uint8ClampedArray(m.buf), 224, 224)).toFloat());
+  try{
+    const ages = [], males = [];
+    for (const flip of [false, true]){
+      const x = tf.tidy(() => flip ? tf.reverse(img, 1) : img.clone());
+      if (NET){
+        const b = tf.expandDims(x, 0), outs = NET.execute(b), arr = Array.isArray(outs) ? outs : [outs];
+        const g = (await arr.find(q => q.shape[1] === 1).data())[0], A = await arr.find(q => q.shape[1] === 100).data();
+        let u = 0; for (let i = 1; i < 100; i++) if (A[i] > A[u]) u = i;
+        ages.push(((A[u-1] || 0) > (A[u+1] || 0) ? 10*u - 100*(A[u-1] || 0) : 10*u + 100*(A[u+1] || 0))/10); males.push(g);
+        tf.dispose(arr); b.dispose();
+      }
+      const s = tf.tidy(() => tf.image.resizeBilinear(x, [112, 112]));
+      const r = await F.nets.ageGenderNet.predictAgeAndGender(s);
+      ages.push(r.age); males.push(r.gender === 'male' ? r.genderProbability : 1 - r.genderProbability);
+      s.dispose(); x.dispose();
+    }
+    const avg = a => a.reduce((p, q) => p + q, 0)/a.length;
+    self.postMessage({type:'ag', id: m.id, age: avg(ages), male: avg(males), all: [ages.map(Math.round), males.map(v => +v.toFixed(2))] });
+  }catch(e){ self.postMessage({type:'ag', id: m.id, err: true, msg: String(e) }); }
+  img.dispose();
 };`;
 let agw = null, agBusy = 0;
 function startAG(){
@@ -337,10 +360,11 @@ function startAG(){
       if (m.type === 'ready') agState = '켜짐';
       else if (m.type === 'fail'){ agState = '꺼짐'; agw.terminate(); agw = null; }
       else if (m.type === 'ag'){ agBusy = Math.max(0, agBusy - 1); const e = people.find(p => p.id === m.id); if (e && !m.err) addAG(e, m); } };
-    agw.postMessage({type:'init', lib: LIBS.fa, model: LIBS.faModel});
+    agw.postMessage({type:'init', lib: LIBS.fa, model: LIBS.faModel, res: LIBS.resModel});
   }catch(e){ agState = '꺼짐'; }
 }
-function sendAG(e, buf){ if (agw && agState === '켜짐' && buf && agBusy < 2){ agBusy++; agw.postMessage({type:'ag', id: e.id, buf}, [buf]); } }
+// once a person has a steady estimate, it is only refreshed now and then (saves battery and keeps the skeleton fast)
+function sendAG(e, buf){ if ((e.agN || 0) >= 10 && Math.random() > .15) return; if (agw && agState === '켜짐' && buf && agBusy < 1){ agBusy++; agw.postMessage({type:'ag', id: e.id, buf}, [buf]); } }
 let agState = '준비 중', aiCache = 0, hw = null, aiState = '불러오는 중', aiErr = '', CONN = null, hBusy = false, hMs = 0, hPass = 0;
 function setPill(){
   let dot = '#f5c84c', txt = aiState;
@@ -490,7 +514,7 @@ function onResult(m){
   // a face was only found turned sideways: look at the whole frame that way from now on
   // (only when it keeps happening: any face seen the normal way cancels it)
   if (o.faces.length && !o.turn) turnHits[0] = turnHits[1] = 0;
-  if (o.turn){ turnHits[o.turn - 1]++; if (turnHits[o.turn - 1] >= 2){ orient.locked = o.turn; orient.miss = 0; orient.since = 0; turnHits[0] = turnHits[1] = 0; } }   // a face counts a lot: the face model only works on fairly upright faces
+  if (o.turn && !o.poses.length){ turnHits[o.turn - 1]++; if (turnHits[o.turn - 1] >= 2){ orient.locked = o.turn; orient.miss = 0; orient.since = 0; turnHits[0] = turnHits[1] = 0; } }   // a face counts a lot: the face model only works on fairly upright faces
 }
 // age / gender: the AI's estimates are averaged over passes so one odd frame does not change the label
 function addAG(e, ag){
@@ -502,7 +526,8 @@ function addAG(e, ag){
 }
 // posture, read from the skeleton's joints (y grows downward)
 function postureOf(e){
-  const k = e.k, T = visT(), v = i => k && k[i] && k[i][2] > T, mid = (a, b) => [(k[a][0]+k[b][0])/2, (k[a][1]+k[b][1])/2];
+  // a joint counts only if it is clearly seen and inside the picture (the model guesses joints past the edge)
+  const k = e.k, T = visT(), v = i => k && k[i] && k[i][2] > Math.max(T, .6) && k[i][0] > .01 && k[i][0] < .99 && k[i][1] > .01 && k[i][1] < .97, mid = (a, b) => [(k[a][0]+k[b][0])/2, (k[a][1]+k[b][1])/2];
   const out = [];
   // a face whose eyes line up vertically means the head is on its side: lying down
   const roll = e.face ? Math.abs(Math.atan2((e.face.pts[263][1]-e.face.pts[33][1]), (e.face.pts[263][0]-e.face.pts[33][0])*W/H))*180/Math.PI : null;
@@ -540,7 +565,7 @@ function lookOf(f){
 }
 function ageWords(e){
   if (!e.agN) return agState === '꺼짐' ? '' : e.face ? '나이·성별 분석 중' : '';
-  const a = Math.round(e.age), g = e.male > .75 ? '남성' : e.male < .25 ? '여성' : '성별 불확실';
+  const a = Math.round(e.age), g = e.male > .7 ? '남성' : e.male < .3 ? '여성' : '성별 불확실';
   return `${a}세 전후 · ${g}`;
 }
 function labelOf(e){ return [ageWords(e), postureOf(e).join(' · ')].filter(Boolean); }
